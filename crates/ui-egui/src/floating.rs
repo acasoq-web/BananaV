@@ -330,7 +330,14 @@ impl<'open> Window<'open> {
         }
         ctx.data_mut(|d| d.insert_temp(state_id, st));
         if close && let Some(open) = self.open {
-            *open = false;
+            //Set the focus on the main window first before closing,
+            //this prevents crashing due to trying to focus on a window
+            //that was already closed.
+            ctx.send_viewport_cmd_to(        
+                ViewportId::ROOT,        
+                egui::ViewportCommand::Focus,    
+        );    
+        *open = false;
         }
         out
     }
