@@ -875,6 +875,7 @@ impl BananaApp {
     }
 
     pub(crate) fn keep_switches(&mut self) {
+        let dragging = self.timeline.gesture.is_some();
         let p = self.project();
         let target = self.settings.prefs.normalize_peak_db;
         let mut fit = Vec::new();
@@ -894,7 +895,7 @@ impl BananaApp {
                 }
                 TrackKind::Audio if c.auto_normalize => {
                     let now = NormalizedFor::of(c, target);
-                    if self.auto_normalized.get(&c.id) != Some(&now) {
+                    if auto_normalize_due(dragging, self.auto_normalized.get(&c.id), &now) {
                         stale.push((c.clone(), now));
                     }
                 }
@@ -1685,6 +1686,25 @@ mod tests {
         let r = crate::app::preview_range(Tick::ZERO, 2.0);
         assert_eq!((r.start, r.end()), (Tick::ZERO, s(1)));
     }
+
+    /// Auto Normalize waits for a drag to end: the timeline drops what is
+    /// written to the project mid-drag, so the gain is worked out after.
+    #[test]
+    fn auto_normalize_waits_for_the_drag_to_end() {
+        let mut app = BananaApp::new(crate::egui::Context::default());
+        app.load_demo();
+        let c = app.project().tracks[1].clips[0].clone();
+        let before = NormalizedFor::of(&c, -0.1);
+        let mut moved = c.clone();
+        moved.source_in = c.source_in + Tick::SECOND;
+        let after = NormalizedFor::of(&moved, -0.1);
+        assert!(auto_normalize_due(false, None, &after));
+        assert!(auto_normalize_due(false, Some(&before), &after));
+        assert!(!auto_normalize_due(false, Some(&after), &after));
+        // Mid-drag: never, so the memo is left alone.
+        assert!(!auto_normalize_due(true, None, &after));
+        assert!(!auto_normalize_due(true, Some(&before), &after));
+    }
 }
 
 /// What an Auto Normalize gain was worked out for: the event's part of its
@@ -1712,4 +1732,18 @@ impl NormalizedFor {
             target,
         }
     }
+}
+
+/// Whether Auto Normalize works an event's gain out now: when what it was
+/// worked out for changed, but never while an event is being dragged. The
+/// timeline rebuilds the project from where the drag began at every move,
+/// which drops a gain written meanwhile, and a gain recorded as done would
+/// then never be worked out again. Once the drag ends, it is worked out
+/// once, on the edit that was made.
+fn auto_normalize_due(
+    dragging: bool,
+    worked_out_for: Option<&NormalizedFor>,
+    now: &NormalizedFor,
+) -> bool {
+    !dragging && worked_out_for != Some(now)
 }
