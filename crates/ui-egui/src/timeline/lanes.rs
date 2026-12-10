@@ -5627,10 +5627,28 @@ fn fade_gain(clip: &bv_timeline::Clip, fade_in: Tick, fade_out: Tick, t: Tick) -
     g
 }
 
+/// The gain Normalize gives an audio event's waveform: the one stored on
+/// the event (Normalize and Auto Normalize keep it up to date), as the
+/// mixer plays it. A gain that cannot be used (not finite, not above zero)
+/// leaves the waveform as it was: projects are repaired on load, but
+/// drawing does not rely on that. Follows the public Help pages "Applying
+/// switches to events" and "Auto Normalize".
+fn drawn_normalize(clip: &bv_timeline::Clip) -> f32 {
+    clip.normalize
+        .filter(|g| g.is_finite() && *g > 0.0)
+        .unwrap_or(1.0)
+}
+
+/// How tall, per unit of sample value, `clip`'s waveform is drawn in a
+/// band `band` high, where its fades leave `fade` of the sound.
+fn waveform_scale(band: f32, clip: &bv_timeline::Clip, fade: f32) -> f32 {
+    band * 0.48 * clip.level.min(2.0) * drawn_normalize(clip) * fade
+}
+
 /// An audio event's waveform over the columns `x0..x1` of `body`, each as
-/// loud as the event plays it there — its level and its fades (its
-/// crossfades too), as VEGAS's shrinks along a fade, live while one is
-/// dragged; `zero_line`: its channels' zero lines too (below the summary's
+/// loud as the event plays it there — its level, its normalize gain, and its
+/// fades (its crossfades too), as VEGAS's shrinks along a fade, live while one
+/// is dragged; `zero_line`: its channels' zero lines too (below the summary's
 /// 10 ms of media a pixel, the samples themselves).
 #[allow(clippy::too_many_arguments)]
 fn paint_waveform(
@@ -5702,7 +5720,7 @@ fn paint_waveform(
                 None => (lo, hi),
             };
             let gain = fade_gain(clip, fade_in, fade_out, view.time_at(l, x as f32 + 0.5));
-            let k = band * 0.48 * clip.level.min(2.0) * gain;
+            let k = waveform_scale(band, clip, gain);
             // A column at least a pixel tall, so that a flat stretch stays
             // a solid line. Whole pixels: no faint, blurred edges.
             let (mut ya, mut yb) = ((mid - hi * k).floor(), (mid - lo * k).ceil());
@@ -8032,6 +8050,26 @@ mod edge_tests {
         assert!(fade_gain(&c, fi, fo, c.end()) < 0.01);
         let middle = c.start + Tick(c.duration.0 / 2);
         assert!((fade_gain(&c, Tick::ZERO, Tick::ZERO, middle) - 1.0).abs() < 1e-6);
+    }
+
+    /// Normalize's gain shows in the waveform: the drawn height follows it,
+    /// fades still thin it, and a stored gain that cannot be used leaves the
+    /// waveform as it was.
+    #[test]
+    fn normalize_grows_the_waveform() {
+        let (app, _, _) = demo_view();
+        let mut c = app.project().tracks[1].clips[0].clone();
+        c.level = 1.0;
+        c.normalize = None;
+        let plain = waveform_scale(40.0, &c, 1.0);
+        assert!(plain > 0.0);
+        c.normalize = Some(2.5);
+        assert!((waveform_scale(40.0, &c, 1.0) - plain * 2.5).abs() < 1e-4);
+        assert!((waveform_scale(40.0, &c, 0.5) - plain * 1.25).abs() < 1e-4);
+        for bad in [f32::NAN, f32::INFINITY, 0.0, -1.0] {
+            c.normalize = Some(bad);
+            assert_eq!(waveform_scale(40.0, &c, 1.0), plain, "{bad}");
+        }
     }
 
     #[test]
