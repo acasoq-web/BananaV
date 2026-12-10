@@ -72,6 +72,14 @@ struct Settings {
 }
 
 impl Settings {
+    /// The gain typed or dragged in the Gain row, in dB. A gain set by hand
+    /// is not one Auto Normalize would keep (it works the gain out again
+    /// after the next edit), so that is switched off.
+    fn set_gain_db(&mut self, db: f32) {
+        self.gain = Some(db_gain(db));
+        self.auto_normalize = false;
+    }
+
     /// Auto Normalize keeps a gain, so it comes with Normalize: ticking it
     /// ticks Normalize too, and Normalize off takes it off. `auto_was_on`:
     /// whether it was ticked before the change.
@@ -295,9 +303,9 @@ impl EventPropertiesDialog {
     }
 
     /// The Audio Event tab: the take's name, the switches, Normalize's gain
-    /// (Recalculate works it out again), the time stretch's method (None:
-    /// the pitch follows the playback rate; Classic: it is kept) and the
-    /// pitch change.
+    /// (typed or dragged; Recalculate works it out again), the time
+    /// stretch's method (None: the pitch follows the playback rate; Classic:
+    /// it is kept) and the pitch change.
     fn audio_tab(&mut self, ui: &mut Ui, app: &mut BananaApp) {
         take_row(ui, &mut self.now.take_name);
         group(ui, tr("Switches"));
@@ -316,16 +324,29 @@ impl EventPropertiesDialog {
             ticked = s.normalize && !was_on && s.gain.is_none();
         });
         let (on, gain) = (self.now.normalize, self.now.gain);
-        let db = if on { gain_db(gain) } else { 0.0 };
-        let mut again = false;
+        let mut db = if on { gain_db(gain) } else { 0.0 };
+        let (mut again, mut typed) = (false, false);
         ui.indent("ep-audio-gain", |ui| {
             row(ui, tr("Gain:"), |ui| {
-                ui.label(trf!("{} dB", crate::fmt::num(f64::from(db), 1)));
+                // Beyond VEGAS's, where the gain is only shown: it can be
+                // typed or dragged too. The unit is the catalog's "{} dB".
+                typed = ui
+                    .add_enabled(
+                        on,
+                        crate::fmt::drag_grouped(&mut db, 1)
+                            .speed(0.1)
+                            .range(GAIN_DB_MIN..=GAIN_DB_MAX)
+                            .suffix(trf!("{} dB", "")),
+                    )
+                    .changed();
                 again = ui
                     .add_enabled(on, egui::Button::new(tr("Recalculate")))
                     .clicked();
             });
         });
+        if typed {
+            self.now.set_gain_db(db);
+        }
         if ticked || again {
             self.recalculate(app);
         }
@@ -460,6 +481,22 @@ fn conformed(media: Option<FrameRate>, project: FrameRate) -> Option<f32> {
 fn gain_db(gain: Option<f32>) -> f32 {
     gain.filter(|g| g.is_finite() && *g > 0.0)
         .map_or(0.0, |g| 20.0 * g.log10())
+}
+
+/// The range, in dB, of a gain set by hand: as far as the automatic gain
+/// goes up (60 dB), and as far down.
+const GAIN_DB_MIN: f32 = -60.0;
+const GAIN_DB_MAX: f32 = 60.0;
+
+/// A gain in dB as the linear gain an event plays with, within the range
+/// above; 0 dB (unity) for a value that is not a number.
+fn db_gain(db: f32) -> f32 {
+    let db = if db.is_finite() {
+        db.clamp(GAIN_DB_MIN, GAIN_DB_MAX)
+    } else {
+        0.0
+    };
+    10.0_f32.powf(db / 20.0)
 }
 
 /// A number with VEGAS's spin buttons beside it, a thousandth a step up or
@@ -732,6 +769,27 @@ mod tests {
         assert!(d.now.normalize && d.now.auto_normalize);
         d.now.normalize = false;
         d.now.keep_normalize_together(true);
+        assert!(!d.now.auto_normalize);
+    }
+
+    /// A gain typed in the Gain row: dB to the linear gain and back, kept
+    /// within the range, and Auto Normalize off, as a gain set by hand is
+    /// not one it would keep.
+    #[test]
+    fn a_typed_gain_is_kept_and_ends_auto_normalize() {
+        assert!((db_gain(6.0206) - 2.0).abs() < 1e-3);
+        assert!((gain_db(Some(db_gain(-12.5))) + 12.5).abs() < 1e-3);
+        assert_eq!(db_gain(500.0), db_gain(GAIN_DB_MAX));
+        assert_eq!(db_gain(-500.0), db_gain(GAIN_DB_MIN));
+        assert_eq!(db_gain(f32::NAN), 1.0);
+        let mut app = BananaApp::new(egui::Context::default());
+        app.load_demo();
+        let id = audio_event(&app);
+        let mut d = EventPropertiesDialog::new(&app, id).expect("a dialog");
+        d.now.normalize = true;
+        d.now.auto_normalize = true;
+        d.now.set_gain_db(6.0206);
+        assert!(d.now.gain.is_some_and(|g| (g - 2.0).abs() < 1e-3));
         assert!(!d.now.auto_normalize);
     }
 
