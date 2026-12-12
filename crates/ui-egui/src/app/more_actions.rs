@@ -278,10 +278,37 @@ impl BananaApp {
         self.selected_track = Some(t);
     }
 
-    /// Duplicate Track: a copy below it, selected.
+    /// Duplicate Track: a copy below each track the command acts on (the
+    /// selected ones when `track` is one of them), the copies selected.
     pub(crate) fn duplicate_track(&mut self, track: TrackId) {
-        if let Some(t) = self.edit(|p| p.duplicate_track(track)) {
-            self.selected_track = Some(t);
+        let ids = self.tracks_with(track);
+        let copies = self.edit(|p| {
+            let copies = ids
+                .iter()
+                .map(|&id| p.duplicate_track(id))
+                .collect::<Result<Vec<_>, _>>()?;
+            // All the copies together after the last selected track, in
+            // the selection's order (A B A' B'), not each beside its own.
+            let mut anchor = ids
+                .iter()
+                .filter_map(|&id| p.track_index(id).map(|i| (i, id)))
+                .max()
+                .map(|(_, id)| id);
+            for &c in &copies {
+                if let (Some(a), Some(from)) = (anchor, p.track_index(c))
+                    && let Some(at) = p.track_index(a)
+                {
+                    let _ = p.move_track_to(c, if from < at { at } else { at + 1 });
+                }
+                anchor = Some(c);
+            }
+            Ok::<_, bv_timeline::EditError>(copies)
+        });
+        if let Some(copies) = copies
+            && let Some(&first) = copies.first()
+        {
+            self.selected_track = Some(first);
+            self.track_picks = copies;
         }
     }
 
@@ -1041,6 +1068,24 @@ impl BananaApp {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::egui;
+    /// Duplicating several tracks puts the copies together after the last
+    /// selected one (A B A' B'), in one undo.
+    #[test]
+    fn duplicated_tracks_come_together_after_the_selection() {
+        let mut app = BananaApp::new(egui::Context::default());
+        app.load_demo();
+        let ids: Vec<TrackId> = app.project().tracks.iter().map(|t| t.id).collect();
+        app.selected_track = Some(ids[0]);
+        app.track_picks = ids.clone();
+        let before = app.project().clone();
+        app.duplicate_track(ids[0]);
+        let now: Vec<TrackId> = app.project().tracks.iter().map(|t| t.id).collect();
+        assert_eq!(now.len(), ids.len() * 2);
+        assert_eq!(now[..ids.len()], ids[..], "originals first");
+        assert_eq!(app.track_picks, now[ids.len()..], "copies in order");
+        assert_eq!(app.history.undo_target(), Some(&before), "one undo");
+    }
 
     #[test]
     fn srt_times() {
