@@ -931,6 +931,11 @@ pub struct Prefs {
     /// Editing: "Move timeline cursor when clicking on an event".
     pub click_moves_cursor: bool,
 
+    /// Options › Internal…: "Use ClearType text (restart)" — the interface's
+    /// letters drawn with a coverage for each colour stripe of the pixels
+    /// (needs a graphics card that blends with two sources); read as the
+    /// program starts.
+    pub cleartype_text: bool,
     /// External Control & Automation: "Smooth and thin automation data
     /// after recording or drawing", "Set controls to default values when
     /// automation is turned off".
@@ -1166,6 +1171,7 @@ impl Default for Prefs {
             ripple_colors: true,
             right_button_selection: false,
             click_moves_cursor: true,
+            cleartype_text: false,
             thin_automation: true,
             automation_off_defaults: true,
             envelope_painting: true,
