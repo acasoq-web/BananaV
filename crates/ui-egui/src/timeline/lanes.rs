@@ -3597,8 +3597,17 @@ fn update_drag(view: &mut TimelineView, app: &mut BananaApp, l: &Layout, pos: Po
                 .map(|r| r.top + r.height)
                 .reduce(f32::max)
                 .is_some_and(|bottom| pos.y >= bottom);
+            // The pointer is held inside the lanes, so "above" is its
+            // reaching the first track's top edge.
+            let above = !below
+                && l.rows
+                    .iter()
+                    .map(|r| r.top)
+                    .reduce(f32::min)
+                    .is_some_and(|top| pos.y <= top + 0.5);
             let picked = app.picked();
-            view.new_track = (below && kind.is_some()).then(|| NewTrack {
+            view.new_track = ((below || above) && kind.is_some()).then(|| NewTrack {
+                above,
                 clips: movers
                     .iter()
                     .copied()
@@ -3961,9 +3970,9 @@ fn finish_drag(view: &mut TimelineView, app: &mut BananaApp, l: &Layout, pointer
         let dragged = app.history.current().clone();
         app.history.preview(g, |p| {
             *p = dragged;
-            for (kind, clips) in new_track_rows(p, &nt.clips) {
+            for (i, (kind, clips)) in new_track_rows(p, &nt.clips).into_iter().enumerate() {
                 let t = p.add_track(kind);
-                let _ = p.move_track_to(t, p.tracks.len());
+                let _ = p.move_track_to(t, if nt.above { i } else { p.tracks.len() });
                 for c in clips {
                     if let Some(start) = p.clip(c).map(|c| c.start) {
                         let _ = p.move_clip(c, start, Some(t));
@@ -5491,6 +5500,8 @@ pub(crate) enum Drop {
 /// track land on a new track of its kind (see [`new_track_rows`]).
 #[derive(Clone, Debug, PartialEq)]
 pub(crate) struct NewTrack {
+    /// Above the first track instead of below the last.
+    pub above: bool,
     /// The dragged event and the other picked ones.
     pub clips: Vec<ClipId>,
 }
@@ -6914,7 +6925,19 @@ pub(crate) fn paint(
     if let (Some(nt), Some(Drag::Move { .. })) = (&view.new_track, &view.drag) {
         let mut top = l.rows.last().map_or(l.lanes.top(), |r| r.top + r.height);
         let lanes = painter.with_clip_rect(l.lanes);
-        for (kind, clips) in new_track_rows(project, &nt.clips) {
+        if nt.above {
+            // Above the first track, mostly off the lanes: a thin bar.
+            let y = l.rows.first().map_or(l.lanes.top(), |r| r.top);
+            let bar =
+                Rect::from_min_max(pos2(l.lanes.left(), y), pos2(l.lanes.right(), y + GAP_BAR));
+            lanes.rect_filled(bar, 1.0, theme::banana());
+        }
+        let rows = if nt.above {
+            Vec::new()
+        } else {
+            new_track_rows(project, &nt.clips)
+        };
+        for (kind, clips) in rows {
             let h = super::track_height(kind, view.compact_tracks);
             for c in clips.iter().filter_map(|&c| project.clip(c)) {
                 let r = Rect::from_min_max(
@@ -7138,6 +7161,44 @@ mod drop_tests {
         assert_eq!(kinds[2], (TrackKind::Video, vec![checker]));
         assert_eq!(kinds[3], (TrackKind::Audio, vec![tone]));
         assert_eq!(p.clip(tone).map(|c| c.start), Some(s(4)), "in place");
+        assert_eq!(app.history.undo_target(), Some(&before), "one undo");
+    }
+
+    /// Events picked on two tracks and dragged above the first track get
+    /// new tracks there, in the tracks' order, in one undo.
+    #[test]
+    fn picked_events_dragged_above_the_tracks_each_get_a_new_track() {
+        let ctx = egui::Context::default();
+        let mut app = BananaApp::new(ctx.clone());
+        app.load_demo();
+        input(&ctx, &mut app, Vec::new());
+        let s = Tick::from_seconds;
+        let at = |app: &BananaApp, track: usize, start: Tick| {
+            app.project().tracks[track]
+                .clips
+                .iter()
+                .find(|c| c.start == start)
+                .map(|c| c.id)
+                .expect("demo event")
+        };
+        let (checker, tone) = (at(&app, 0, s(10)), at(&app, 1, s(4)));
+        app.selection.clear();
+        app.select_clip(checker, false);
+        app.select_clip(tone, true);
+        let before = app.project().clone();
+        let from = app.timeline_spot_for_review(0, 12.0).expect("event");
+        let mut to = app.track_gap_spot_for_review(0, 12.0).expect("a gap");
+        to.y -= 3.0;
+        drag(&ctx, &mut app, from, to);
+        let p = app.project();
+        let kinds: Vec<(TrackKind, Vec<_>)> = p
+            .tracks
+            .iter()
+            .map(|t| (t.kind, t.clips.iter().map(|c| c.id).collect()))
+            .collect();
+        assert_eq!(p.tracks.len(), 4, "{kinds:?}");
+        assert_eq!(kinds[0], (TrackKind::Video, vec![checker]));
+        assert_eq!(kinds[1], (TrackKind::Audio, vec![tone]));
         assert_eq!(app.history.undo_target(), Some(&before), "one undo");
     }
 
