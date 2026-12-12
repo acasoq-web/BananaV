@@ -98,11 +98,20 @@ fn known_with(fits: fn(&PluginInfo) -> Option<Context>) -> Vec<Arc<PluginInfo>> 
 }
 
 /// The OFX plug-ins that work as video effects (filters): not BananaV's
-/// compositors that are nothing else.
+/// compositors that are nothing else, and not the generators that declare
+/// the General context too (they show among the media generators).
 pub fn filters() -> Vec<Arc<PluginInfo>> {
     let mut list = known_with(filter_context);
     list.retain(|p| !bv_engine::plugins::compositor_only(&p.identifier));
+    list.retain(|p| shows_as_effect(&p.contexts));
     list
+}
+
+/// Whether a plug-in with these contexts is listed among the video
+/// effects: one that declares Generator without Filter is a media
+/// generator, even if it also declares General.
+fn shows_as_effect(contexts: &[Context]) -> bool {
+    contexts.contains(&Context::Filter) || !contexts.contains(&Context::Generator)
 }
 
 /// The compositor plug-ins (a track's Custom compositing mode): BananaV's.
@@ -4116,6 +4125,17 @@ pub fn overlay_ui(ui: &Ui, app: &mut BananaApp, nav: &egui::Response, frame: Rec
 mod tests {
     use super::*;
     use bv_timeline::PluginValue;
+
+    /// A generator that also declares General is not a video effect.
+    #[test]
+    fn generators_are_not_listed_as_video_effects() {
+        use Context::*;
+        assert!(!shows_as_effect(&[Generator, General]));
+        assert!(!shows_as_effect(&[Generator]));
+        assert!(shows_as_effect(&[Filter, Generator]));
+        assert!(shows_as_effect(&[General]));
+        assert!(shows_as_effect(&[Filter]));
+    }
 
     /// Rich text's runs follow the text: past an insertion they move,
     /// across a deletion they shrink, inside it they go.
