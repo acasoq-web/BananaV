@@ -677,9 +677,11 @@ pub(crate) fn clip_buttons(
         list.push(ClipButton::More);
     }
     let visible = r.intersect(l.lanes);
-    if r.height() < 30.0 {
+    // They keep their size in the smallest tracks: only the margin gives.
+    if r.height() < BUTTON + 2.0 {
         return Vec::new();
     }
+    let margin = ((r.height() - BUTTON) / 2.0).floor().clamp(1.0, 3.0);
     // As the event narrows, they go one by one from the left, as VEGAS's.
     let fit = ((visible.width() - 36.0) / (BUTTON + 2.0)).floor().max(0.0) as usize;
     let list: Vec<ClipButton> = list.split_off(list.len().saturating_sub(fit));
@@ -687,7 +689,7 @@ pub(crate) fn clip_buttons(
         return Vec::new();
     }
     let mut x = visible.right() - 3.0 - list.len() as f32 * (BUTTON + 2.0) + 2.0;
-    let y = r.bottom() - 3.0 - BUTTON;
+    let y = r.bottom() - margin - BUTTON;
     list.into_iter()
         .map(|kind| {
             let rect = Rect::from_min_size(pos2(x, y), vec2(BUTTON, BUTTON));
