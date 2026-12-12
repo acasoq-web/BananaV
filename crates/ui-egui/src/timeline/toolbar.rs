@@ -548,11 +548,19 @@ pub(crate) fn scrollbars(
                 .on_hover_text(tip);
             height_glyph(&painter, r, taller, resp.hovered());
             if resp.clicked() {
-                app.run_extra(crate::keymap::Extra::AllTrackHeights(if taller {
-                    1
+                // `view` is the timeline taken out of the app for this frame:
+                // the change goes to it, not to the app's placeholder.
+                let k = if taller { 1.25 } else { 0.8 };
+                let project = app.project().clone();
+                if view.bus_focus && view.show_bus_tracks {
+                    view.scale_bus_heights(&project, k);
                 } else {
-                    -1
-                }));
+                    for t in &project.tracks {
+                        let h =
+                            (view.height_of(t) * k).clamp(super::MIN_TRACK_H, super::MAX_TRACK_H);
+                        view.track_heights.insert(t.id, h);
+                    }
+                }
             }
         }
     }
@@ -571,32 +579,26 @@ pub(crate) fn scrollbars(
 }
 
 /// The height of one vertical zoom button.
-const V_ZOOM_H: f32 = 14.0;
+pub(crate) const V_ZOOM_H: f32 = 14.0;
 
-/// A button's picture: two arrows on a line, pointing away from each other
-/// (taller) or toward each other (shorter).
+/// A button's picture: a plus (taller) or a minus (shorter), as the
+/// horizontal zoom buttons'.
 fn height_glyph(painter: &egui::Painter, r: Rect, taller: bool, hot: bool) {
     let color = if hot {
         theme::text()
     } else {
         theme::text_dim()
     };
-    let c = r.center();
-    let (w, gap, len) = (3.0, 1.5, 3.0);
-    for up in [true, false] {
-        let s = if up { -1.0 } else { 1.0 };
-        // The arrow's tip, away from the middle or toward it.
-        let (tip, base) = if taller == up {
-            (c.y + s * (gap + len), c.y + s * gap)
-        } else {
-            (c.y + s * gap, c.y + s * (gap + len))
-        };
-        painter.add(egui::Shape::convex_polygon(
-            vec![pos2(c.x, tip), pos2(c.x - w, base), pos2(c.x + w, base)],
-            color,
-            Stroke::NONE,
-        ));
+    if hot {
+        painter.rect_filled(r.shrink(1.0), 2.0, theme::panel_dark());
     }
+    painter.text(
+        r.center(),
+        egui::Align2::CENTER_CENTER,
+        if taller { "+" } else { "−" },
+        egui::FontId::proportional(13.0),
+        color,
+    );
 }
 
 #[cfg(test)]

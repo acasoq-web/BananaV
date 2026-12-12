@@ -1837,6 +1837,54 @@ mod tests {
         during
     }
 
+    /// The vertical scroll bar's + and − buttons make every track taller
+    /// and shorter.
+    #[test]
+    fn the_vertical_zoom_buttons_resize_the_tracks() {
+        let mut app = BananaApp::new(egui::Context::default());
+        app.welcome_for_review("closed");
+        app.load_demo();
+        let mut h = Harness::builder()
+            .with_size(vec2(1600.0, 960.0))
+            .with_step_dt(1.0 / 60.0)
+            .build_ui_state(
+                |ui, app: &mut BananaApp| {
+                    crate::apply_theme(ui.ctx());
+                    app.frame(ui);
+                },
+                app,
+            );
+        h.run_steps(4);
+        let l = {
+            let view = &h.state().timeline;
+            view.layout(view.last_rect, h.state().project())
+        };
+        let heights = |h: &Harness<'_, BananaApp>| {
+            let s = h.state();
+            s.project()
+                .tracks
+                .iter()
+                .map(|t| s.timeline.height_of(t))
+                .collect::<Vec<_>>()
+        };
+        let before = heights(&h);
+        h.state_mut()
+            .run_extra(crate::keymap::Extra::AllTrackHeights(1));
+        h.run_steps(2);
+        assert_ne!(heights(&h), before, "the key");
+        let before = heights(&h);
+        let taller = pos2(
+            l.vscroll.center().x,
+            l.vscroll.bottom() - 2.0 * toolbar::V_ZOOM_H + toolbar::V_ZOOM_H / 2.0,
+        );
+        h.event(Event::PointerMoved(taller));
+        h.run_steps(2);
+        button(&mut h, taller, true);
+        button(&mut h, taller, false);
+        h.run_steps(2);
+        assert_ne!(heights(&h), before, "taller");
+    }
+
     /// The view goes with a cursor a key took out of it, the cursor a
     /// little inside the edge it reached; a cursor well in sight moves no
     /// view.
