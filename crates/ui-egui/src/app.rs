@@ -4828,11 +4828,20 @@ impl BananaApp {
         self.apply_look(&ctx);
         self.update_stats(&ctx);
 
-        // The title bar, with the menus, as VEGAS 23's.
-        egui::Panel::top("menu")
-            .exact_size(crate::title_bar::HEIGHT)
-            .frame(egui::Frame::new().fill(theme::panel_dark()))
-            .show(ui, |ui| crate::title_bar::ui(ui, self));
+        // The title bar, with the menus, as VEGAS 23's; or, with the
+        // system's title bar back, the menus alone.
+        crate::title_bar::apply_frame(&ctx, self);
+        if crate::title_bar::unified(self) {
+            egui::Panel::top("menu")
+                .exact_size(crate::title_bar::HEIGHT)
+                .frame(egui::Frame::new().fill(theme::panel_dark()))
+                .show(ui, |ui| crate::title_bar::ui(ui, self));
+        } else {
+            egui::Panel::top("menu")
+                .exact_size(crate::title_bar::MENU_HEIGHT)
+                .frame(egui::Frame::new().fill(theme::panel_dark()))
+                .show(ui, |ui| crate::title_bar::menu_only(ui, self));
+        }
         if self.show_toolbar {
             egui::Panel::top("toolbar")
                 .frame(
@@ -5041,8 +5050,11 @@ impl BananaApp {
         if !std::mem::take(&mut self.source_watched) {
             self.engine.close_source_view();
         }
-        // Over everything: the window's edges size it.
-        crate::title_bar::resize_edges(ui, window);
+        // Over everything: the window's edges size it (the system does it
+        // when its frame is on).
+        if crate::title_bar::unified(self) {
+            crate::title_bar::resize_edges(ui, window);
+        }
     }
 
     /// The window's title ("Untitled* — BananaV 0.4.0"), which the title bar
