@@ -871,7 +871,7 @@ pub(crate) fn paint(
                     pos2(x + 3.0, l.ruler.top() + 2.0),
                     Align2::LEFT_TOP,
                     app.ruler_text(t),
-                    FontId::monospace(10.5),
+                    crate::interface_fonts::digits(10.5),
                     theme::text_dim(),
                 );
             }
@@ -902,7 +902,7 @@ pub(crate) fn paint(
                 pos2(x + 3.0, l.ruler.top() + 2.0),
                 Align2::LEFT_TOP,
                 app.ruler_text(t),
-                FontId::monospace(10.5),
+                crate::interface_fonts::digits(10.5),
                 theme::text_dim(),
             );
         }

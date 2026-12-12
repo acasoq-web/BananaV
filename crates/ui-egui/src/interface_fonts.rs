@@ -70,6 +70,47 @@ fn add(ctx: &egui::Context, faces: Vec<(String, egui::FontData)>) {
     ctx.request_repaint();
 }
 
+/// Whether Segoe UI was added ahead of egui's font.
+static SEGOE_UI: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+/// The font of timecodes and other numbers that sit in rows: monospace,
+/// unless Segoe UI is the interface's font — its digits are all as wide,
+/// and the rest of the interface looks alike.
+pub(crate) fn digits(size: f32) -> egui::FontId {
+    if SEGOE_UI.load(std::sync::atomic::Ordering::Relaxed) {
+        egui::FontId::proportional(size)
+    } else {
+        egui::FontId::monospace(size)
+    }
+}
+
+/// Windows: Segoe UI from the system's fonts folder first for the
+/// interface's letters (egui's face stays behind it for what it lacks).
+/// Nothing changes where the file is missing.
+#[cfg(windows)]
+pub(crate) fn install_segoe_ui(ctx: &egui::Context) {
+    use egui::epaint::text::{FontInsert, FontPriority, InsertFontFamily};
+    let root = std::env::var_os("WINDIR").unwrap_or_else(|| "C:\\Windows".into());
+    let path = std::path::Path::new(&root)
+        .join("Fonts")
+        .join("segoeui.ttf");
+    let Ok(bytes) = std::fs::read(path) else {
+        return;
+    };
+    SEGOE_UI.store(true, std::sync::atomic::Ordering::Relaxed);
+    ctx.add_font(FontInsert::new(
+        "bv-segoe-ui",
+        egui::FontData::from_owned(bytes),
+        vec![InsertFontFamily {
+            family: egui::FontFamily::Proportional,
+            priority: FontPriority::Highest,
+        }],
+    ));
+}
+
+#[cfg(not(windows))]
+pub(crate) fn install_segoe_ui(_ctx: &egui::Context) {}
+
 /// [`install`] at once, whatever the language.
 pub(crate) fn install_now(ctx: &egui::Context, lang: Language) {
     add(ctx, read(first_for(lang)));
