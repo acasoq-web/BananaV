@@ -1501,6 +1501,12 @@ impl TimelineView {
         (self.view_start, self.lanes_width)
     }
 
+    /// The track list's left edge (tests).
+    #[cfg(test)]
+    pub(crate) fn header_left_for_test(&self) -> f32 {
+        self.last_rect.left()
+    }
+
     /// The lanes' left edge and the headers' width the layout gives (tests).
     #[cfg(test)]
     pub(crate) fn layout_for_test(&self, rect: Rect, project: &Project) -> (f32, f32) {
