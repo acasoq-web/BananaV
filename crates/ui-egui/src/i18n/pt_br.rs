@@ -7674,6 +7674,14 @@ pub(super) const ENTRIES: &[(&str, &str)] = &[
         "Make these devices available for MIDI output:",
         "Disponibilizar estes dispositivos para saída MIDI:",
     ),
+    (
+        "Make Tracks Shorter (Ctrl+Shift+↓)",
+        "Diminuir a altura das faixas (Ctrl+Shift+↓)",
+    ),
+    (
+        "Make Tracks Taller (Ctrl+Shift+↑)",
+        "Aumentar a altura das faixas (Ctrl+Shift+↑)",
+    ),
     ("Makes bright areas glow.", "Faz as áreas claras brilharem."),
     (
         "Makes each color channel from the others, with gain and offset.",

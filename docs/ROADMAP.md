@@ -1478,8 +1478,9 @@ piece of interface.
   wherever its press does (VEGAS shows it within 4 pixels of the cursor);
   the event's edges keep BananaV's reach. Not done (BananaV lacks them):
   markers' labels (VEGAS renames on a double-click, BananaV adds a
-  marker), the timeline's overview, a vertical zoom handle, grids' rows,
-  "What's This?".
+  marker), the timeline's overview, grids' rows,
+  "What's This?". (The vertical scroll bar now ends in two buttons that make
+  the tracks taller or shorter, as Ctrl+Shift+Up and Down do.)
 - **Media generators' round (2026-11-08)** — from the maintainer's
   reference measurements and renders: Checkerboard, Color Gradient, Noise
   Texture, Solid Color and Test Pattern draw as VEGAS's renders show them

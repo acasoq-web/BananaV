@@ -4,7 +4,7 @@
 use crate::i18n::tr;
 use bv_core::Tick;
 
-use super::{Layout, MAX_TICKS_PER_PX, MIN_TICKS_PER_PX, TimelineView};
+use super::{Layout, MAX_TICKS_PER_PX, MIN_TICKS_PER_PX, TimelineView, VSCROLL_W};
 use crate::app::BananaApp;
 use crate::egui::{self, Align2, FontId, Rect, Sense, Stroke, pos2, vec2};
 use crate::theme;
@@ -472,7 +472,7 @@ pub(crate) fn scrollbars(
     // Horizontal.
     let bar = Rect::from_min_max(
         l.hscroll.min,
-        pos2(l.hscroll.right() - 60.0, l.hscroll.bottom()),
+        pos2(l.hscroll.right() - 60.0 - VSCROLL_W, l.hscroll.bottom()),
     );
     painter.rect_filled(l.hscroll, 0.0, theme::panel());
     // VEGAS's: its middle scrolls, its ends zoom, and however long the
@@ -492,8 +492,11 @@ pub(crate) fn scrollbars(
         view.view_start = Tick(start as i64).max(Tick::ZERO);
         view.ticks_per_px = len / lanes;
     }
-    // Botões de zoom.
-    let zr = Rect::from_min_max(pos2(bar.right() + 2.0, l.hscroll.top()), l.hscroll.max);
+    // Zoom buttons: the horizontal ones end before the vertical bar's column.
+    let zr = Rect::from_min_max(
+        pos2(bar.right() + 2.0, l.hscroll.top()),
+        pos2(l.hscroll.right() - VSCROLL_W, l.hscroll.bottom()),
+    );
     ui.scope_builder(egui::UiBuilder::new().max_rect(zr), |ui| {
         ui.horizontal_centered(|ui| {
             ui.spacing_mut().item_spacing.x = 0.0;
@@ -521,19 +524,78 @@ pub(crate) fn scrollbars(
             }
         });
     });
-    // Vertical.
+    // Vertical: its bottom holds the buttons that make the tracks taller
+    // or shorter (as the keys Ctrl+Shift+Up and Down do).
     painter.rect_filled(l.vscroll, 0.0, theme::panel());
+    let mut bar_rect = l.vscroll;
+    if l.vscroll.height() > 2.0 * V_ZOOM_H + 40.0 {
+        bar_rect.max.y -= 2.0 * V_ZOOM_H;
+        for (i, taller) in [true, false].into_iter().enumerate() {
+            let r = Rect::from_min_size(
+                pos2(
+                    l.vscroll.left(),
+                    l.vscroll.bottom() - 2.0 * V_ZOOM_H + i as f32 * V_ZOOM_H,
+                ),
+                vec2(l.vscroll.width(), V_ZOOM_H),
+            );
+            let tip = if taller {
+                tr("Make Tracks Taller (Ctrl+Shift+↑)")
+            } else {
+                tr("Make Tracks Shorter (Ctrl+Shift+↓)")
+            };
+            let resp = ui
+                .interact(r, ui.id().with(("altura", taller)), Sense::click())
+                .on_hover_text(tip);
+            height_glyph(&painter, r, taller, resp.hovered());
+            if resp.clicked() {
+                app.run_extra(crate::keymap::Extra::AllTrackHeights(if taller {
+                    1
+                } else {
+                    -1
+                }));
+            }
+        }
+    }
     let content = l.content_height.max(1.0);
     if content > l.lanes.height()
         && let Some(y) = crate::widgets::vertical_scrollbar(
             ui,
-            l.vscroll,
+            bar_rect,
             ui.id().with("rolagem-v"),
             (view.scroll_y, l.lanes.height()),
             content + 20.0,
         )
     {
         view.scroll_y = y;
+    }
+}
+
+/// The height of one vertical zoom button.
+const V_ZOOM_H: f32 = 14.0;
+
+/// A button's picture: two arrows on a line, pointing away from each other
+/// (taller) or toward each other (shorter).
+fn height_glyph(painter: &egui::Painter, r: Rect, taller: bool, hot: bool) {
+    let color = if hot {
+        theme::text()
+    } else {
+        theme::text_dim()
+    };
+    let c = r.center();
+    let (w, gap, len) = (3.0, 1.5, 3.0);
+    for up in [true, false] {
+        let s = if up { -1.0 } else { 1.0 };
+        // The arrow's tip, away from the middle or toward it.
+        let (tip, base) = if taller == up {
+            (c.y + s * (gap + len), c.y + s * gap)
+        } else {
+            (c.y + s * gap, c.y + s * (gap + len))
+        };
+        painter.add(egui::Shape::convex_polygon(
+            vec![pos2(c.x, tip), pos2(c.x - w, base), pos2(c.x + w, base)],
+            color,
+            Stroke::NONE,
+        ));
     }
 }
 
