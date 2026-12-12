@@ -75,6 +75,8 @@ pub(crate) struct MediaDropMenu {
     clip: Option<ClipId>,
     /// Let go below the tracks: added on new tracks.
     below: bool,
+    /// Where in the track list the new tracks go (`None`: the bottom).
+    insert_at: Option<usize>,
 }
 
 impl MediaDropMenu {
@@ -92,6 +94,7 @@ impl MediaDropMenu {
             track: None,
             clip: None,
             below: false,
+            insert_at: None,
         }
     }
 }
@@ -1855,7 +1858,7 @@ fn media_drop_menu(view: &mut TimelineView, ui: &egui::Ui, app: &mut BananaApp) 
             app.add_dropped(ids, menu.time, menu.track, menu.clip, arrange, streams);
         };
         if menu.below {
-            app.on_new_tracks(add);
+            app.on_new_tracks_at(menu.insert_at, add);
         } else {
             add(app);
         }
@@ -5204,11 +5207,23 @@ fn drop_media(
             .max(Tick::ZERO)
         };
         let row = l.row_at(pos.y);
-        let track = row.map(|r| r.track);
+        // Over the thin gap between two tracks (or above the first): new
+        // tracks go there, at that place of the track list.
+        let gap = l.rows.iter().find_map(|r| {
+            ((pos.y - r.top).abs() <= GAP_ZONE)
+                .then(|| project.track_index(r.track).map(|i| (i, r.top)))
+                .flatten()
+        });
+        let track = if gap.is_some() {
+            None
+        } else {
+            row.map(|r| r.track)
+        };
+        let insert_at = gap.map(|(i, _)| i);
         // Let go below the tracks: on new tracks, even when there are
         // tracks it could go on, as VEGAS's.
-        let below =
-            row.is_none() && pos.y >= l.rows.last().map_or(l.lanes.top(), |r| r.top + r.height);
+        let below = gap.is_some()
+            || row.is_none() && pos.y >= l.rows.last().map_or(l.lanes.top(), |r| r.top + r.height);
         // Same choice of tracks as `place_media`: the row under the mouse
         // for its kind (an adjustment track's too), otherwise the first
         // track of the other kind.
@@ -5242,6 +5257,7 @@ fn drop_media(
                         at,
                         duration: len,
                         track: track_for(kind),
+                        gap: gap.map(|(_, y)| y),
                         kind,
                         name: name.clone(),
                         info: info.clone(),
@@ -5285,11 +5301,13 @@ fn drop_media(
                         track,
                         clip,
                         below,
+                        insert_at,
                     });
                 }
-                // Below the tracks: the same, onto new tracks.
+                // Below the tracks or between two: the same, onto new
+                // tracks.
                 drag if below => {
-                    app.on_new_tracks(|app| {
+                    app.on_new_tracks_at(insert_at, |app| {
                         place_dropped(app, drag, t, None, overlap, &new_events);
                     });
                 }
@@ -5440,6 +5458,11 @@ pub(crate) fn added_starts(t: Tick, lengths: &[Tick], overlap: Tick) -> Vec<Tick
     out
 }
 
+/// How far from the line between two tracks a dragged file still makes
+/// new tracks there, and how tall the bar that shows it is.
+const GAP_ZONE: f32 = 4.0;
+const GAP_BAR: f32 = 4.0;
+
 /// One event of what is being dragged onto the timeline, drawn where it
 /// will land and as long as it will be (like VEGAS).
 #[derive(Clone, Debug)]
@@ -5448,6 +5471,9 @@ pub(crate) struct Ghost {
     pub duration: Tick,
     /// `None`: a track of this kind will be created.
     pub track: Option<TrackId>,
+    /// The y of the gap between tracks it will be created in (`None`:
+    /// below the last track).
+    pub gap: Option<f32>,
     pub kind: TrackKind,
     pub name: String,
     pub info: Option<MediaInfo>,
@@ -5501,6 +5527,29 @@ fn paint_ghosts(
     let rate = project.settings.frame_rate;
     let below = l.rows.last().map_or(l.lanes.top(), |r| r.top + r.height);
     for g in ghosts {
+        if let Some(y) = g.gap {
+            // A thin bar between two tracks (video's above audio's).
+            let (top, bottom) = match g.kind {
+                TrackKind::Video if ghosts.iter().any(|o| o.kind == TrackKind::Audio) => {
+                    (y - GAP_BAR, y)
+                }
+                TrackKind::Audio if ghosts.iter().any(|o| o.kind == TrackKind::Video) => {
+                    (y, y + GAP_BAR)
+                }
+                _ => (y - GAP_BAR / 2.0, y + GAP_BAR / 2.0),
+            };
+            let r = Rect::from_min_max(
+                pos2(view.x_of(l, g.at), top),
+                pos2(
+                    view.x_of(l, g.at + g.duration)
+                        .max(view.x_of(l, g.at) + 4.0),
+                    bottom,
+                ),
+            );
+            let cp = painter.with_clip_rect(l.lanes.expand2(vec2(0.0, GAP_BAR)));
+            cp.rect_filled(r, 1.0, theme::banana());
+            continue;
+        }
         let (top, bottom) = match g.track.and_then(|t| l.row_of(t)) {
             Some(r) => (r.top + 1.0, r.top + r.height - 1.0),
             None => {
@@ -7174,6 +7223,39 @@ mod drop_tests {
                 .any(|t| t.clip == sunset && !t.out && t.icon.is_some()),
             "the fade-in's label"
         );
+    }
+
+    /// A file let go on the line between two tracks (or above the first)
+    /// gets a new track there, not at the bottom.
+    #[test]
+    fn a_file_dropped_between_tracks_gets_a_new_track_there() {
+        for index in [0usize, 1] {
+            let dir =
+                std::env::temp_dir().join(format!("bananav-entre-{index}-{}", std::process::id()));
+            std::fs::create_dir_all(&dir).expect("temp dir");
+            let file = dir.join("um segundo.wav");
+            wav(&file);
+            let ctx = egui::Context::default();
+            let mut app = BananaApp::new(ctx.clone());
+            app.load_demo();
+            frame(&ctx, &mut app, &[], &[]);
+            let spot = app.track_gap_spot_for_review(index, 3.0).expect("a gap");
+            TEST_CURSOR.with(|c| c.set(Some((spot.x as i32, spot.y as i32))));
+            let before: Vec<_> = app.project().tracks.iter().map(|t| t.id).collect();
+            let files = vec![file.clone()];
+            frame(&ctx, &mut app, &files, &[]);
+            frame(&ctx, &mut app, &files, &[]);
+            frame(&ctx, &mut app, &[], &files);
+            frame(&ctx, &mut app, &[], &[]);
+            TEST_CURSOR.with(|c| c.set(None));
+            let p = app.project();
+            assert_eq!(p.tracks.len(), before.len() + 1);
+            let made = p.tracks[index].id;
+            assert!(!before.contains(&made), "the new track is at {index}");
+            assert_eq!(p.tracks[index].kind, TrackKind::Audio);
+            assert_eq!(p.tracks[index].clips.len(), 1);
+            let _ = std::fs::remove_dir_all(&dir);
+        }
     }
 
     /// A file let go below the tracks goes on a new track, though there is

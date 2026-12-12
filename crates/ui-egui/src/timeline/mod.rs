@@ -1678,6 +1678,16 @@ impl BananaApp {
             .then(|| pos2(view.x_of(&l, Tick::from_seconds_f64(seconds)), y))
     }
 
+    /// The point on the line between track `index - 1` and `index` (above
+    /// the first for 0), `seconds` along, for screen tests.
+    pub fn track_gap_spot_for_review(&self, index: usize, seconds: f64) -> Option<Pos2> {
+        let view = &self.timeline;
+        let l = view.layout(view.last_rect, self.project());
+        let id = self.project().tracks.get(index)?.id;
+        let y = l.row_of(id)?.top;
+        Some(pos2(view.x_of(&l, Tick::from_seconds_f64(seconds)), y))
+    }
+
     /// Where `seconds` is on the ruler (the timeline as last drawn), for
     /// screen tests.
     pub fn ruler_spot_for_review(&self, seconds: f64) -> Pos2 {

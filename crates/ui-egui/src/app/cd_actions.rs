@@ -230,12 +230,15 @@ impl BananaApp {
                 let blends = self.psd_blend_modes(&ids);
                 // Each on the next track of its kinds, made when missing;
                 // let go below the tracks, each on new tracks of its own.
-                let below = self.drop_tracks.is_some();
+                let drop_at = self.drop_tracks;
+                let below = drop_at.is_some();
+                let tracks_before = self.project().tracks.len();
                 for (k, id) in ids.into_iter().enumerate() {
                     let kinds = [(video, TrackKind::Video), (audio, TrackKind::Audio)];
                     let mut target = track;
-                    if below {
-                        self.drop_tracks = Some(Default::default());
+                    if let Some(d) = drop_at {
+                        let made = self.project().tracks.len().saturating_sub(tracks_before);
+                        self.drop_tracks = Some(d.shifted(made));
                     }
                     for (on, kind) in kinds {
                         if !on || below {
