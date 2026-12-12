@@ -353,10 +353,10 @@ pub(crate) fn options_items(ui: &mut egui::Ui, app: &mut BananaApp) {
     ui.separator();
     let p = app.settings.loudness;
     let mut new = p;
-    if crate::widgets::radio(ui, !p.atsc, tr("EBU R 128 Mode")).clicked() {
+    if menu_radio(ui, !p.atsc, tr("EBU R 128 Mode")) {
         new.atsc = false;
     }
-    if crate::widgets::radio(ui, p.atsc, tr("ATSC A 85 Mode")).clicked() {
+    if menu_radio(ui, p.atsc, tr("ATSC A 85 Mode")) {
         new.atsc = true;
     }
     ui.separator();
@@ -365,12 +365,13 @@ pub(crate) fn options_items(ui: &mut egui::Ui, app: &mut BananaApp) {
     }
     crate::menus::sub(ui, tr("True Peak Range"), false, |_| {});
     crate::menus::sub(ui, tr("Loudness Scale"), true, |ui| {
-        if crate::widgets::radio(ui, !p.wide, "EBU +9").clicked() {
+        if menu_radio(ui, !p.wide, "EBU +9") {
             new.wide = false;
         }
-        if crate::widgets::radio(ui, p.wide, "EBU +18").clicked() {
+        if menu_radio(ui, p.wide, "EBU +18") {
             new.wide = true;
         }
+
         ui.separator();
         if crate::menus::toggle_item(ui, tr("Absolute (-23 LUFS)"), p.absolute) {
             new.absolute = !p.absolute;
@@ -397,4 +398,13 @@ pub(crate) fn options_items(ui: &mut egui::Ui, app: &mut BananaApp) {
         let _ = app.settings.save();
         ui.close();
     }
+}
+
+fn menu_radio(ui: &mut egui::Ui, selected: bool, label: &str) -> bool {
+    if let Some(clicked) =
+        crate::native_menu::leaf(ui, label, "", true, bv_platform::MenuMark::Radio(selected))
+    {
+        return clicked;
+    }
+    crate::widgets::radio(ui, selected, label).clicked()
 }

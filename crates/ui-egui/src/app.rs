@@ -4846,13 +4846,13 @@ impl BananaApp {
         // The title bar, with the menus, as VEGAS 23's; or, with the
         // system's title bar back, the menus alone.
         crate::title_bar::apply_frame(&ctx, self);
+        native_menu::update(ui, self);
         if crate::title_bar::unified(self) {
             egui::Panel::top("menu")
                 .exact_size(crate::title_bar::HEIGHT)
                 .frame(egui::Frame::new().fill(theme::panel_dark()))
                 .show(ui, |ui| crate::title_bar::ui(ui, self));
         } else {
-            native_menu::update(ui, self);
             if !native_menu::active(self) {
                 egui::Panel::top("menu")
                     .exact_size(crate::title_bar::MENU_HEIGHT)

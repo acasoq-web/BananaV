@@ -58,6 +58,7 @@ thread_local! {
     };
     static LAST_REFRESH: Cell<Option<Instant>> = const { Cell::new(None) };
     static INSTALLED: Cell<bool> = const { Cell::new(false) };
+    static SHOWN_BAR: RefCell<Option<(MenuBar, u64)>> = const { RefCell::new(None) };
     static WAKE_SET: Cell<bool> = const { Cell::new(false) };
 }
 
@@ -195,6 +196,9 @@ pub(crate) fn update(ui: &mut Ui, app: &mut BananaApp) {
         if INSTALLED.with(|i| i.replace(false)) {
             bv_platform::remove_menu_bar(&title);
         }
+        SHOWN_BAR.with(|bar| *bar.borrow_mut() = None);
+        LAST_REFRESH.with(|t| t.set(None));
+        let _ = bv_platform::take_menu_commands();
         return;
     }
     if !WAKE_SET.with(|w| w.replace(true)) {
@@ -206,7 +210,10 @@ pub(crate) fn update(ui: &mut Ui, app: &mut BananaApp) {
         .with(Cell::get)
         .is_none_or(|t| t.elapsed() >= REFRESH);
     for id in commands {
-        replay(ui, app, id);
+        let shown = SHOWN_BAR.with(|bar| bar.borrow().clone());
+        if let Some((shown, revision)) = shown {
+            replay_if_unchanged(ui, app, id, &shown, revision);
+        }
         refresh = true;
     }
     if !refresh {
@@ -214,7 +221,10 @@ pub(crate) fn update(ui: &mut Ui, app: &mut BananaApp) {
     }
     LAST_REFRESH.with(|t| t.set(Some(Instant::now())));
     let bar = record(ui, app);
-    INSTALLED.with(|i| i.set(bv_platform::set_menu_bar(&title, &bar)));
+    if bv_platform::set_menu_bar(&title, &bar) {
+        SHOWN_BAR.with(|shown| *shown.borrow_mut() = Some((bar, app.history.revision())));
+        INSTALLED.with(|i| i.set(true));
+    }
 }
 
 /// The top-level menus, by their wording.
@@ -260,6 +270,14 @@ fn internal_item(ui: &mut Ui) {
     leaf(ui, tr("Internal…"), "", true, MenuMark::None);
 }
 
+fn replay_if_unchanged(ui: &mut Ui, app: &mut BananaApp, id: u32, shown: &MenuBar, revision: u64) {
+    if app.history.revision() != revision || record(ui, app) != *shown {
+        app.notify(tr("Menu changed. Please select the command again."));
+        return;
+    }
+    replay(ui, app, id);
+}
+
 fn replay(ui: &mut Ui, app: &mut BananaApp, id: u32) {
     let mut s = scratch(ui);
     REC.with(|r| {
@@ -286,4 +304,73 @@ fn replay(ui: &mut Ui, app: &mut BananaApp, id: u32) {
         }
     }
     REC.with(|r| r.borrow_mut().mode = Mode::Off);
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn find<'a>(nodes: &'a [MenuNode], name: &str) -> Option<&'a MenuNode> {
+        nodes.iter().find_map(|node| match node {
+            MenuNode::Item { label, .. } if label == name => Some(node),
+            MenuNode::Sub { items, .. } => find(items, name),
+            _ => None,
+        })
+    }
+
+    #[test]
+    fn loudness_radio_choices_are_recorded_in_the_native_menu() {
+        let ctx = egui::Context::default();
+        let mut app = BananaApp::new(ctx.clone());
+        app.agent_headless();
+        let settings = app.settings.loudness;
+        let mut output = ctx.run_ui(egui::RawInput::default(), |ui| {
+            let bar = record(ui, &mut app);
+            let (_, options) = bar.iter().find(|(name, _)| name == tr("Options")).unwrap();
+            for (name, selected) in [
+                (tr("EBU R 128 Mode"), !settings.atsc),
+                (tr("ATSC A 85 Mode"), settings.atsc),
+                ("EBU +9", !settings.wide),
+                ("EBU +18", settings.wide),
+            ] {
+                assert!(
+                    matches!(
+                        find(options, name),
+                        Some(MenuNode::Item { mark: MenuMark::Radio(on), .. }) if *on == selected
+                    ),
+                    "missing or incorrect radio item: {name}"
+                );
+            }
+        });
+        output.textures_delta.clear();
+        assert_eq!(app.settings.loudness, settings);
+    }
+
+    #[test]
+    fn stale_menu_selection_does_not_run_a_different_command() {
+        let ctx = egui::Context::default();
+        let mut app = BananaApp::new(ctx.clone());
+        app.agent_headless();
+        let mut output = ctx.run_ui(egui::RawInput::default(), |ui| {
+            let shown = record(ui, &mut app);
+            let (_, options) = shown
+                .iter()
+                .find(|(name, _)| name == tr("Options"))
+                .unwrap();
+            let Some(MenuNode::Item { id, .. }) = find(options, tr("Internal…")) else {
+                panic!("Internal menu item missing");
+            };
+            let id = *id;
+            let revision = app.history.revision();
+            let mut stale = shown.clone();
+            stale[0].1.insert(0, MenuNode::Separator);
+            replay_if_unchanged(ui, &mut app, id, &stale, revision);
+            assert!(app.menu_dialogs.more.internal.is_none());
+            replay_if_unchanged(ui, &mut app, id, &shown, revision.wrapping_add(1));
+            assert!(app.menu_dialogs.more.internal.is_none());
+            replay_if_unchanged(ui, &mut app, id, &shown, revision);
+            assert!(app.menu_dialogs.more.internal.is_some());
+        });
+        output.textures_delta.clear();
+    }
 }
