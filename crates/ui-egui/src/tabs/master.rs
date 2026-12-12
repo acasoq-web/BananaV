@@ -11,13 +11,15 @@ use crate::icons::{self, Icon};
 use crate::theme;
 use crate::widgets::{icon_button, icon_button_ex, vertical_fader};
 
-/// The levels a meter shows, falling smoothly, with their peaks held.
+/// The levels a meter shows, as heard, with their peaks held.
 #[derive(Debug)]
 pub struct MeterState {
     levels: Vec<f32>,
     holds: Vec<(f32, Instant)>,
     clipped: Vec<bool>,
     last: Instant,
+    /// When peaks last arrived.
+    heard: Instant,
 }
 
 impl Default for MeterState {
@@ -27,26 +29,43 @@ impl Default for MeterState {
             holds: vec![(-96.0, Instant::now()); 2],
             clipped: vec![false; 2],
             last: Instant::now(),
+            heard: Instant::now(),
         }
     }
 }
+
+/// The levels follow what is heard at once, and drop to silence when no
+/// sound arrives. `true` brings back the old release (`FALL_DB_PER_SECOND`
+/// from the last peak, so a stopped sound faded out over seconds).
+const GRADUAL_FALL: bool = false;
+const FALL_DB_PER_SECOND: f32 = 24.0;
+/// How long without peaks (the interface draws faster than the sound
+/// arrives) before the meter is silent.
+const NO_NEWS: f32 = 0.15;
 
 fn to_db(x: f32) -> f32 {
     if x <= 1e-5 { -96.0 } else { 20.0 * x.log10() }
 }
 
 impl MeterState {
-    /// The levels at the peaks heard since the last frame: they fall
-    /// 24 dB a second, and peaks hold 1.5 s. No peaks, or none (the
-    /// interface draws faster than the sound arrives), is no news.
+    /// The levels at the peaks heard since the last frame, and peaks hold
+    /// 1.5 s. No peaks, or none (the interface draws faster than the sound
+    /// arrives), is no news: the levels stay for a moment, then drop to
+    /// silence.
     pub fn update(&mut self, peaks: Option<Vec<f32>>) {
         let now = Instant::now();
         let dt = now.duration_since(self.last).as_secs_f32();
         self.last = now;
-        for l in &mut self.levels {
-            *l = (*l - 24.0 * dt).max(-96.0);
+        let news = peaks.filter(|p| !p.is_empty());
+        if GRADUAL_FALL {
+            for l in &mut self.levels {
+                *l = (*l - FALL_DB_PER_SECOND * dt).max(-96.0);
+            }
+        } else if news.is_none() && now.duration_since(self.heard).as_secs_f32() > NO_NEWS {
+            self.levels.fill(-96.0);
         }
-        if let Some(p) = peaks.filter(|p| !p.is_empty()) {
+        if let Some(p) = news {
+            self.heard = now;
             let n = p.len();
             if self.levels.len() != n {
                 self.levels = vec![-96.0; n];
@@ -55,7 +74,11 @@ impl MeterState {
             }
             for (i, v) in p.iter().enumerate() {
                 let db = to_db(*v);
-                self.levels[i] = self.levels[i].max(db);
+                self.levels[i] = if GRADUAL_FALL {
+                    self.levels[i].max(db)
+                } else {
+                    db
+                };
                 if db >= self.holds[i].0 {
                     self.holds[i] = (db, now);
                 }
@@ -718,5 +741,16 @@ mod tests {
         assert!(m.level(0) > left - 1.0, "{}", m.level(0));
         assert!(m.level(1) > right - 1.0, "{}", m.level(1));
         assert_eq!(m.hold(0), left);
+    }
+
+    #[test]
+    fn the_levels_drop_at_once_when_the_sound_stops() {
+        let mut m = MeterState::default();
+        m.update(Some(vec![1.0, 1.0]));
+        assert!(m.active());
+        m.heard -= std::time::Duration::from_millis(300);
+        m.update(None);
+        assert!(!m.active());
+        assert_eq!(m.level(0), -96.0);
     }
 }
