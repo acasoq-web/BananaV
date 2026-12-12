@@ -930,6 +930,9 @@ pub struct Prefs {
     pub right_button_selection: bool,
     /// Editing: "Move timeline cursor when clicking on an event".
     pub click_moves_cursor: bool,
+    /// Editing: "Zoom the timeline with the mouse wheel at the mouse
+    /// pointer" (otherwise at the cursor).
+    pub wheel_zoom_at_pointer: bool,
 
     /// External Control & Automation: "Smooth and thin automation data
     /// after recording or drawing", "Set controls to default values when
@@ -1166,6 +1169,7 @@ impl Default for Prefs {
             ripple_colors: true,
             right_button_selection: false,
             click_moves_cursor: true,
+            wheel_zoom_at_pointer: false,
             thin_automation: true,
             automation_off_defaults: true,
             envelope_painting: true,
