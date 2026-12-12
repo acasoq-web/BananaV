@@ -2,6 +2,8 @@
 //! the label, shortcut and state shown here are the ones the keyboard uses.
 
 use crate::i18n::tr;
+use crate::native_menu;
+use bv_platform::MenuMark;
 use bv_timeline::{ChannelMap, EnvelopeKind, RippleScope};
 
 use crate::app::actions::LayoutPreset;
@@ -27,9 +29,20 @@ pub(crate) fn cmd(ui: &mut Ui, app: &mut BananaApp, c: Cmd) {
 pub(crate) fn cmd_as(ui: &mut Ui, app: &mut BananaApp, c: Cmd, label: &str) {
     let enabled = c.enabled(app);
     let checked = c.checked(app);
-    let id = Id::new(("menu-icone", format!("{c:?}")));
     // The keys of the keyboard map in use (two-key ones too: "Alt+D, A").
     let shortcut = app.keymap.text_for(crate::keymap::Action::Cmd(c));
+    let mark = match checked {
+        Some(on) if c.is_radio() => MenuMark::Radio(on),
+        Some(on) => MenuMark::Check(on),
+        None => MenuMark::None,
+    };
+    if let Some(clicked) = native_menu::leaf(ui, label, &shortcut, enabled, mark) {
+        if clicked && enabled {
+            c.run(app);
+        }
+        return;
+    }
+    let id = Id::new(("menu-icone", format!("{c:?}")));
     let button = Button::new((Atom::custom(id, vec2(ICON, ICON)), label)).shortcut_text(shortcut);
     let resp = ui.add_enabled_ui(enabled, |ui| button.atom_ui(ui)).inner;
     if let Some(r) = resp.rect(id) {
@@ -55,6 +68,9 @@ pub(crate) fn cmd_as(ui: &mut Ui, app: &mut BananaApp, c: Cmd, label: &str) {
 
 /// A menu item (lined up with the others' icon column); clicked or not.
 pub(crate) fn item(ui: &mut Ui, label: &str) -> bool {
+    if let Some(clicked) = native_menu::leaf(ui, label, "", true, MenuMark::None) {
+        return clicked;
+    }
     let id = Id::new(("menu-item", label));
     Button::new((Atom::custom(id, vec2(ICON, ICON)), label))
         .atom_ui(ui)
@@ -71,6 +87,9 @@ pub(crate) fn icon_item(
     keys: &str,
     enabled: bool,
 ) -> bool {
+    if let Some(clicked) = native_menu::leaf(ui, label, keys, enabled, MenuMark::None) {
+        return clicked && enabled;
+    }
     let id = Id::new(("menu-icon-item", label));
     let button = Button::new((Atom::custom(id, vec2(ICON, ICON)), label)).shortcut_text(keys);
     let resp = ui.add_enabled_ui(enabled, |ui| button.atom_ui(ui)).inner;
@@ -97,6 +116,9 @@ pub(crate) fn item_enabled(ui: &mut Ui, label: &str, enabled: bool) -> egui::Res
 
 /// A menu's default item, in bold as VEGAS's; clicked or not.
 pub(crate) fn strong_item(ui: &mut Ui, label: &str) -> bool {
+    if let Some(clicked) = native_menu::leaf(ui, label, "", true, MenuMark::None) {
+        return clicked;
+    }
     let id = Id::new(("menu-item-strong", label));
     Button::new((
         Atom::custom(id, vec2(ICON, ICON)),
@@ -110,6 +132,9 @@ pub(crate) fn strong_item(ui: &mut Ui, label: &str) -> bool {
 /// A switch as VEGAS's menus show it: a check mark in the icons' column
 /// while it is on, nothing while it is off; clicked or not.
 pub(crate) fn mark_item(ui: &mut Ui, label: &str, on: bool) -> bool {
+    if let Some(clicked) = native_menu::leaf(ui, label, "", true, MenuMark::Check(on)) {
+        return clicked;
+    }
     let id = Id::new(("menu-mark", label));
     let resp = Button::new((Atom::custom(id, vec2(ICON, ICON)), label)).atom_ui(ui);
     if on && let Some(r) = resp.rect(id) {
@@ -128,6 +153,9 @@ pub(crate) fn mark_item(ui: &mut Ui, label: &str, on: bool) -> bool {
 
 /// A menu item with a check box showing `on`; clicked or not.
 pub(crate) fn toggle_item(ui: &mut Ui, label: &str, on: bool) -> bool {
+    if let Some(clicked) = native_menu::leaf(ui, label, "", true, MenuMark::Check(on)) {
+        return clicked;
+    }
     let id = Id::new(("menu-toggle", label));
     let resp = Button::new((Atom::custom(id, vec2(ICON, ICON)), label)).atom_ui(ui);
     if let Some(r) = resp.rect(id) {
@@ -139,6 +167,14 @@ pub(crate) fn toggle_item(ui: &mut Ui, label: &str, on: bool) -> bool {
 /// A menu item with a check box (or a radio button) showing `on` and its
 /// keys; clicked or not.
 pub(crate) fn check_item(ui: &mut Ui, label: &str, on: bool, radio: bool, keys: &str) -> bool {
+    let mark = if radio {
+        MenuMark::Radio(on)
+    } else {
+        MenuMark::Check(on)
+    };
+    if let Some(clicked) = native_menu::leaf(ui, label, keys, true, mark) {
+        return clicked;
+    }
     let id = ui.make_persistent_id(("menu-check", label));
     let resp = Button::new((Atom::custom(id, vec2(ICON, ICON)), label))
         .shortcut_text(keys)
@@ -151,6 +187,9 @@ pub(crate) fn check_item(ui: &mut Ui, label: &str, on: bool, radio: bool, keys: 
 
 /// A menu item with its keys; clicked or not.
 pub(crate) fn keyed_item(ui: &mut Ui, label: &str, keys: &str) -> bool {
+    if let Some(clicked) = native_menu::leaf(ui, label, keys, true, MenuMark::None) {
+        return clicked;
+    }
     let id = ui.make_persistent_id(("menu-keyed", label));
     Button::new((Atom::custom(id, vec2(ICON, ICON)), label))
         .shortcut_text(keys)
@@ -161,6 +200,11 @@ pub(crate) fn keyed_item(ui: &mut Ui, label: &str, keys: &str) -> bool {
 
 /// A submenu with a radio button showing `on` in the items' column.
 pub(crate) fn radio_sub(ui: &mut Ui, label: &str, on: bool, content: impl FnOnce(&mut Ui)) {
+    if native_menu::enter_sub(ui, label, true) {
+        content(ui);
+        native_menu::leave_sub(ui);
+        return;
+    }
     let id = ui.make_persistent_id(("radio-submenu", label));
     let button = Button::new((Atom::custom(id, vec2(ICON, ICON)), label))
         .right_text(egui::containers::menu::SubMenuButton::RIGHT_ARROW);
@@ -176,6 +220,9 @@ pub(crate) fn radio_sub(ui: &mut Ui, label: &str, on: bool, content: impl FnOnce
 
 /// A greyed-out item for a feature that is not available yet.
 pub(crate) fn soon(ui: &mut Ui, label: &str, shortcut: &str) {
+    if native_menu::leaf(ui, label, shortcut, false, MenuMark::None).is_some() {
+        return;
+    }
     let id = Id::new(("menu-em-breve", label));
     ui.add_enabled_ui(false, |ui| {
         Button::new((Atom::custom(id, vec2(ICON, ICON)), label))
@@ -191,6 +238,9 @@ pub(crate) fn soon(ui: &mut Ui, label: &str, shortcut: &str) {
 /// used it now works).
 #[allow(dead_code)]
 pub(crate) fn soon_toggle(ui: &mut Ui, label: &str, shortcut: &str) {
+    if native_menu::leaf(ui, label, shortcut, false, MenuMark::Check(false)).is_some() {
+        return;
+    }
     let id = Id::new(("menu-em-breve", label));
     let resp = ui.add_enabled_ui(false, |ui| {
         Button::new((Atom::custom(id, vec2(ICON, ICON)), label))
@@ -206,6 +256,11 @@ pub(crate) fn soon_toggle(ui: &mut Ui, label: &str, shortcut: &str) {
 
 /// A submenu whose label lines up with the items (empty icon column).
 pub(crate) fn sub(ui: &mut Ui, label: &str, enabled: bool, content: impl FnOnce(&mut Ui)) {
+    if native_menu::enter_sub(ui, label, enabled) {
+        content(ui);
+        native_menu::leave_sub(ui);
+        return;
+    }
     let id = Id::new(("submenu", label));
     let button = Button::new((Atom::custom(id, vec2(ICON, ICON)), label))
         .right_text(egui::containers::menu::SubMenuButton::RIGHT_ARROW);
@@ -275,6 +330,14 @@ fn file_menu(ui: &mut Ui, app: &mut BananaApp) {
                 |n| n.to_string_lossy().to_string(),
             );
             let id = Id::new(("recente", i));
+            if let Some(clicked) =
+                native_menu::leaf(ui, &format!("{} {name}", i + 1), "", true, MenuMark::None)
+            {
+                if clicked {
+                    app.request(Pending::OpenPath(path));
+                }
+                continue;
+            }
             let r = Button::new((
                 Atom::custom(id, vec2(ICON, ICON)),
                 format!("{} {name}", i + 1),
@@ -631,6 +694,22 @@ fn view_menu(ui: &mut Ui, app: &mut BananaApp) {
     cmd(ui, app, Cmd::RebuildPeaks);
 }
 
+/// The top-level menus: their wording and the functions that fill them
+/// (the native menu bar records them, `native_menu.rs`).
+pub(crate) type TopMenu = (&'static str, fn(&mut Ui, &mut BananaApp));
+
+pub(crate) fn top_menus() -> [TopMenu; 7] {
+    [
+        ("File", file_menu),
+        ("Edit", edit_menu),
+        ("View", view_menu),
+        ("Insert", insert_menu),
+        ("Tools", tools_menu),
+        ("Options", options_menu),
+        ("Help", help_menu),
+    ]
+}
+
 /// The menus, in the title bar (`title_bar.rs`), spaced as VEGAS's; the
 /// right edge of the last.
 pub fn menu_bar(ui: &mut Ui, app: &mut BananaApp) -> f32 {
@@ -692,7 +771,12 @@ fn insert_menu(ui: &mut Ui, app: &mut BananaApp) {
     cmd(ui, app, Cmd::InsertAdjustmentEvent);
     cmd(ui, app, Cmd::InsertTextMedia);
     let id = Id::new("menu-midia-gerada");
-    if Button::new((Atom::custom(id, vec2(ICON, ICON)), tr("Generated Media…")))
+    if let Some(clicked) = native_menu::leaf(ui, tr("Generated Media…"), "", true, MenuMark::None)
+    {
+        if clicked {
+            app.show_tab(Tab::Generators, false);
+        }
+    } else if Button::new((Atom::custom(id, vec2(ICON, ICON)), tr("Generated Media…")))
         .atom_ui(ui)
         .response
         .clicked()
@@ -728,7 +812,7 @@ fn tools_menu(ui: &mut Ui, app: &mut BananaApp) {
         sub(ui, tr("Remove Assignable FX"), !chains.is_empty(), |ui| {
             for id in chains {
                 let name = crate::i18n::chain_name(app.project(), id);
-                if ui.button(name).clicked() {
+                if item(ui, &name) {
                     app.modify(|p| p.remove_fx_chain(id));
                     ui.close();
                 }
@@ -894,7 +978,10 @@ fn options_menu(ui: &mut Ui, app: &mut BananaApp) {
     cmd(ui, app, Cmd::Preferences);
     // As VEGAS's: with Shift held as the menu opens, "Internal…" at its
     // end (no command, key or toolbar button has it).
-    if shift_at_opening(ui, Id::new("options-menu-shift")) && item(ui, tr("Internal…")) {
+    if !native_menu::in_native_modes()
+        && shift_at_opening(ui, Id::new("options-menu-shift"))
+        && item(ui, tr("Internal…"))
+    {
         app.menu_dialogs.more.internal = Some(crate::internal_prefs::InternalDialog::new(app));
         ui.close();
     }
@@ -928,7 +1015,12 @@ fn help_menu(ui: &mut Ui, app: &mut BananaApp) {
     cmd(ui, app, Cmd::About);
     ui.separator();
     let id = Id::new("menu-demo");
-    if Button::new((Atom::custom(id, vec2(ICON, ICON)), tr("Open Demo Project")))
+    if let Some(clicked) = native_menu::leaf(ui, tr("Open Demo Project"), "", true, MenuMark::None)
+    {
+        if clicked {
+            app.request(Pending::Demo);
+        }
+    } else if Button::new((Atom::custom(id, vec2(ICON, ICON)), tr("Open Demo Project")))
         .atom_ui(ui)
         .response
         .clicked()

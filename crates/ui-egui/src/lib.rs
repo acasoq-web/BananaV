@@ -70,6 +70,7 @@ mod mods;
 mod more_dialogs;
 mod motion_tracking;
 mod multicam;
+mod native_menu;
 mod nested_timelines;
 mod nested_ui;
 mod nonrealtime_ui;

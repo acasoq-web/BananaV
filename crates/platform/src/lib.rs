@@ -13,6 +13,7 @@ mod disc;
 mod library;
 mod midi;
 mod monitor;
+mod native_ui;
 mod plugin_window;
 mod process;
 mod screen;
@@ -26,6 +27,10 @@ pub use disc::{
 pub use library::{Library, VersionTexts, company_of_copyright, read_library, version_texts};
 pub use midi::{MidiHandler, MidiIn, MidiOut, midi_inputs, midi_outputs, unpack};
 pub use monitor::{Usage, notify_sound, shutdown_in, taskbar_progress};
+pub use native_ui::{
+    Answer, MenuBar, MenuMark, MenuNode, ask_yes_no_cancel, remove_menu_bar, set_menu_bar,
+    set_menu_wake, take_menu_commands,
+};
 pub use plugin_window::{
     EDITOR_POINTS, EMBEDDED_EDITORS, EmbeddedSizer, EmbeddedWindow, PLUGIN_WINDOWS, PluginWindow,
     Resizer,

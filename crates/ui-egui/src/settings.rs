@@ -935,6 +935,10 @@ pub struct Prefs {
     /// menu bar below it.
     pub unified_title_bar: bool,
 
+    /// Options › Internal…: "Use native menus and dialogs (Windows)" — with
+    /// the system's title bar, the menus are the system's own, and "Save
+    /// changes?" is the system's message box. A prototype.
+    pub native_windows_ui: bool,
     /// External Control & Automation: "Smooth and thin automation data
     /// after recording or drawing", "Set controls to default values when
     /// automation is turned off".
@@ -1171,6 +1175,7 @@ impl Default for Prefs {
             right_button_selection: false,
             click_moves_cursor: true,
             unified_title_bar: true,
+            native_windows_ui: false,
             thin_automation: true,
             automation_off_defaults: true,
             envelope_painting: true,
