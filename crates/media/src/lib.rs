@@ -284,7 +284,11 @@ pub fn open_video(info: &MediaInfo) -> Result<Box<dyn VideoReader>> {
                 (own.width, own.height) = (video.height, video.width);
             }
             let mut reader = plugin_video(fx, own)?;
-            reader.set_alpha(r.alpha, r.background);
+            // Generated media's disabled "None" field does not override the
+            // alpha produced by the generator.
+            if r.alpha != bv_timeline::AlphaChannel::None {
+                reader.set_alpha(r.alpha, r.background);
+            }
             Ok(reading::Reading::around(reader, r))
         }
         MediaSource::Generated(g) => Ok(Box::new(generator::GeneratedVideo::new(
