@@ -300,7 +300,11 @@ fn follow_native_moves(ctx: &crate::egui::Context, app: &mut BananaApp) {
 }
 
 #[cfg(windows)]
-fn follow_native_move(ctx: &crate::egui::Context, app: &mut BananaApp, event: bv_platform::WindowMove) {
+fn follow_native_move(
+    ctx: &crate::egui::Context,
+    app: &mut BananaApp,
+    event: bv_platform::WindowMove,
+) {
     let root: Option<(Rect, f32)> = ctx.data(|d| d.get_temp(Id::new("dock-main-inner")));
     let tab = Tab::ALL
         .into_iter()
@@ -1458,7 +1462,10 @@ mod tests {
         ctx.data_mut(|d| {
             d.insert_temp(
                 Id::new("dock-main-inner"),
-                (Rect::from_min_size(pos2(100.0, 50.0), vec2(1400.0, 900.0)), 2.0_f32),
+                (
+                    Rect::from_min_size(pos2(100.0, 50.0), vec2(1400.0, 900.0)),
+                    2.0_f32,
+                ),
             )
         });
         let position = Some(((target.x + 100.0) as i32 * 2, (target.y + 50.0) as i32 * 2));
@@ -1470,14 +1477,35 @@ mod tests {
         };
         app.settings.prefs.floating_dock = false;
         follow_native_move(&ctx, &mut app, event(false, false, position));
-        assert!(ctx.data(|d| d.get_temp::<Pos2>(Id::new("dock-editor-drag"))).is_none());
+        assert!(
+            ctx.data(|d| d.get_temp::<Pos2>(Id::new("dock-editor-drag")))
+                .is_none()
+        );
         follow_native_move(&ctx, &mut app, event(true, false, position));
-        assert!(ctx.data(|d| d.get_temp::<Pos2>(Id::new("dock-editor-drag"))).is_some());
+        assert!(
+            ctx.data(|d| d.get_temp::<Pos2>(Id::new("dock-editor-drag")))
+                .is_some()
+        );
         follow_native_move(&ctx, &mut app, event(true, true, None));
-        assert!(app.dock.as_ref().unwrap().find_tab(&Tab::Explorer).is_none());
-        assert!(ctx.data(|d| d.get_temp::<Pos2>(Id::new("dock-editor-drag"))).is_none());
+        assert!(
+            app.dock
+                .as_ref()
+                .unwrap()
+                .find_tab(&Tab::Explorer)
+                .is_none()
+        );
+        assert!(
+            ctx.data(|d| d.get_temp::<Pos2>(Id::new("dock-editor-drag")))
+                .is_none()
+        );
         follow_native_move(&ctx, &mut app, event(true, true, position));
-        assert!(app.dock.as_ref().unwrap().find_tab(&Tab::Explorer).is_some());
+        assert!(
+            app.dock
+                .as_ref()
+                .unwrap()
+                .find_tab(&Tab::Explorer)
+                .is_some()
+        );
         assert!(!app.floating_panels.contains(&Tab::Explorer));
 
         let mut dock = app.dock.take().unwrap();
@@ -1485,9 +1513,21 @@ mod tests {
         app.dock = Some(dock);
         app.settings.prefs.floating_dock = true;
         follow_native_move(&ctx, &mut app, event(true, true, position));
-        assert!(app.dock.as_ref().unwrap().find_tab(&Tab::Explorer).is_none());
+        assert!(
+            app.dock
+                .as_ref()
+                .unwrap()
+                .find_tab(&Tab::Explorer)
+                .is_none()
+        );
         follow_native_move(&ctx, &mut app, event(false, true, position));
-        assert!(app.dock.as_ref().unwrap().find_tab(&Tab::Explorer).is_some());
+        assert!(
+            app.dock
+                .as_ref()
+                .unwrap()
+                .find_tab(&Tab::Explorer)
+                .is_some()
+        );
     }
 
     #[test]

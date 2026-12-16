@@ -13,11 +13,11 @@ mod disc;
 mod library;
 mod midi;
 mod monitor;
-#[cfg(windows)]
-mod window_move;
 mod plugin_window;
 mod process;
 mod screen;
+#[cfg(windows)]
+mod window_move;
 
 pub use awake::KeepAwake;
 pub use crash::{on_crash, set_restart};
