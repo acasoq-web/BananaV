@@ -770,7 +770,7 @@ pub(crate) const TV_SIMULATOR: &[Spec] = &[
         c"Detail zoom",
         0.0,
         0.0,
-        4.0,
+        3.0,
         c"How large the screen's stripes and lines are.",
     ),
     Spec::Number(
@@ -3558,7 +3558,7 @@ impl Tv {
     /// of pixels `par` wide, at `time` (frames, 30 a second: the effect
     /// is not told the rate).
     pub(crate) fn new(v: [f64; 8], w: usize, h: usize, par: f64, time: f64) -> Tv {
-        let unit = |v: f64| v.clamp(-2.0, 2.0);
+        let unit = |v: f64| v.clamp(-4.0, 4.0);
         let [
             detail,
             grill,
@@ -3571,7 +3571,7 @@ impl Tv {
         ] = v.map(unit);
         let (wf, hf) = (w as f64, h.max(1) as f64);
         let secs = time / 30.0;
-        let zoom = 1.0 + 3.0 * detail;
+        let zoom = 1.0 + 3.0 * (detail / 3);
         let seed = seed_of(time);
         let mut rng = crate::r250::R250::new(seed);
         let mut u = || f64::from(rng.next() & 0xffff) / 65536.0;
