@@ -928,13 +928,28 @@ fn wheel(
             (view.view_start - Tick((dx as f64 * view.ticks_per_px) as i64)).max(Tick::ZERO);
     } else if scroll.y != 0.0 {
         // The wheel zooms toward the needle (playing, the playback
-        // position's), wherever the pointer is, as VEGAS's.
-        view.zoom_around((-scroll.y as f64 * 0.004).exp(), app.display_time());
+        // position's), wherever the pointer is, as VEGAS's; or toward the
+        // pointer, when the setting asks.
+        let factor = (-scroll.y as f64 * 0.004).exp();
+        zoom_wheel(view, app, l, pos, factor);
     }
     if zoom != 1.0 {
-        view.zoom_around(1.0 / zoom as f64, app.display_time());
+        zoom_wheel(view, app, l, pos, 1.0 / zoom as f64);
     }
     view.scroll_y = view.scroll_y.clamp(0.0, max_scroll);
+}
+
+/// A wheel zoom by `factor`: around the needle, or around the time under
+/// the pointer when "Zoom with the mouse wheel at the mouse pointer" is on
+/// (the view still stops at 0, so the pointer's time may shift near it).
+fn zoom_wheel(view: &mut TimelineView, app: &BananaApp, l: &Layout, pos: Pos2, factor: f64) {
+    if app.settings.prefs.wheel_zoom_at_pointer {
+        let x = pos.x.clamp(l.lanes.left(), l.lanes.right());
+        let t = view.time_at(l, x).max(Tick::ZERO);
+        view.zoom_at(t, x - l.lanes.left(), factor);
+    } else {
+        view.zoom_around(factor, app.display_time());
+    }
 }
 
 /// Ctrl+Shift+wheel, `notches` of it (`frames`: Alt too, a frame a notch;
@@ -8955,6 +8970,22 @@ mod wheel_tests {
             (needle_x(&h) - middle).abs() < 1.5,
             "the needle in the middle"
         );
+        // At the pointer: the time under it keeps its place.
+        h.state_mut().settings.prefs.wheel_zoom_at_pointer = true;
+        h.state_mut().cursor = Tick::ZERO;
+        h.state_mut().timeline.ticks_per_px = zoom;
+        h.state_mut().timeline.view_start = Tick::ZERO;
+        h.run_steps(2);
+        let at = h.state().timeline_spot_for_review(0, 4.5).unwrap();
+        roll(&mut h, at);
+        assert!(
+            h.state().timeline.ticks_per_px < zoom * 0.8,
+            "zoomed in {} {}",
+            h.state().timeline.ticks_per_px,
+            zoom
+        );
+        let after = h.state().timeline_spot_for_review(0, 4.5).unwrap();
+        assert!((after.x - at.x).abs() < 1.5, "{} {}", after.x, at.x);
     }
 }
 

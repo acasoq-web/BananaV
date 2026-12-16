@@ -15775,6 +15775,10 @@ pub(super) const ENTRIES: &[(&str, &str)] = &[
         "Zoom the timeline in / out",
         "Aproximar / afastar a linha do tempo",
     ),
+    (
+        "Zoom the timeline with the mouse wheel at the mouse pointer",
+        "Zoom na linha do tempo com a roda do mouse na posição do ponteiro",
+    ),
     ("Zoom Through", "Atravessar com zoom"),
     ("Zoom:", "Zoom:"),
     ("Zoomed Apart", "Separados por zoom"),

@@ -2581,6 +2581,10 @@ impl PreferencesDialog {
                 &mut p.click_moves_cursor,
                 tr("Move timeline cursor when clicking on an event"),
             ),
+            (
+                &mut p.wheel_zoom_at_pointer,
+                tr("Zoom the timeline with the mouse wheel at the mouse pointer"),
+            ),
         ] {
             crate::widgets::checkbox(ui, value, label);
         }
@@ -2609,6 +2613,7 @@ impl PreferencesDialog {
             p.ripple_colors = d.ripple_colors;
             p.right_button_selection = d.right_button_selection;
             p.click_moves_cursor = d.click_moves_cursor;
+            p.wheel_zoom_at_pointer = d.wheel_zoom_at_pointer;
         }
     }
 
