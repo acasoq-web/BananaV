@@ -638,9 +638,10 @@ const FLOATS: Format = Format {
 /// A plug-in that renders with CUDA (OpenFX 1.5's CUDA render) gets its
 /// pictures in the graphics card's memory where the host has them there,
 /// and draws into the card's output; one that only renders so gets the
-/// processor's pictures sent there and its own brought back; asked to
-/// render on the processor, one that also can does. Where the computer has
-/// CUDA (nothing is checked elsewhere).
+/// processor's pictures sent there and its own brought back. Even when
+/// called directly, outside the GPU compositor, a plug-in that supports
+/// CUDA uses it when available. Where the computer has CUDA (nothing is
+/// checked elsewhere).
 #[test]
 #[allow(unsafe_code)]
 fn plug_ins_rendering_with_cuda_get_their_pictures_on_the_card() {
@@ -725,7 +726,7 @@ fn plug_ins_rendering_with_cuda_get_their_pictures_on_the_card() {
         )
     };
     check(&back);
-    // On the processor, a plug-in that also can renders there.
+    // A direct render uses CUDA even without the GPU compositor preference.
     let source: Arc<dyn ClipSource> = Arc::new(Still(Arc::clone(&picture)));
     let drawn = inst
         .render_with(
@@ -733,11 +734,11 @@ fn plug_ins_rendering_with_cuda_get_their_pictures_on_the_card() {
             &[],
             &request(0.0, w as u32, h as u32),
         )
-        .expect("rendered on the processor");
+        .expect("rendered with CUDA");
     check(&drawn);
     assert_eq!(
         bv_ofx_testplug::CUDA_RENDERS.load(Ordering::Relaxed),
-        before + 1
+        before + 2
     );
     // One that only renders with CUDA goes through the card.
     let only = plugins
@@ -755,7 +756,7 @@ fn plug_ins_rendering_with_cuda_get_their_pictures_on_the_card() {
     check(&drawn);
     assert_eq!(
         bv_ofx_testplug::CUDA_RENDERS.load(Ordering::Relaxed),
-        before + 2
+        before + 3
     );
 }
 
