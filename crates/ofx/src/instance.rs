@@ -867,7 +867,9 @@ impl Instance {
             .filter_map(|s| s.ptr(name, 0))
             .find(|p| !p.is_null())?;
         // SAFETY: this property is specified to hold an OFX entry point.
-        Some(unsafe { std::mem::transmute(ptr) })
+        Some(unsafe {
+            std::mem::transmute::<*mut std::ffi::c_void, bv_ofx_sys::OfxPluginEntryPoint>(ptr)
+        })
     }
 
     /// Whether this effect offers a native Windows panel.

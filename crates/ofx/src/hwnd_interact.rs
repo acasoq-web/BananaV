@@ -238,15 +238,15 @@ impl HwndInteract {
 
 impl Drop for HwndInteract {
     fn drop(&mut self) {
-        if self.window_created {
-            if let Err(error) = self.call_ok(c"OfxHWndInteractActionDisposeWindow", None, None) {
-                eprintln!("{error}");
-            }
+        if self.window_created
+            && let Err(error) = self.call_ok(c"OfxHWndInteractActionDisposeWindow", None, None)
+        {
+            eprintln!("{error}");
         }
-        if self.created {
-            if let Err(error) = self.call_ok(kOfxActionDestroyInstance, None, None) {
-                eprintln!("{error}");
-            }
+        if self.created
+            && let Err(error) = self.call_ok(kOfxActionDestroyInstance, None, None)
+        {
+            eprintln!("{error}");
         }
     }
 }
