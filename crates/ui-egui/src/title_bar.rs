@@ -28,6 +28,46 @@ const MAC_BUTTONS: f32 = 78.0;
 /// The system's own window buttons and frame (macOS).
 const SYSTEM_FRAME: bool = cfg!(target_os = "macos");
 
+/// Whether the title bar and its menus are BananaV's own (one bar, as
+/// VEGAS 23's): Options › Internal… "Enable unified title/menubar". Off, the
+/// system's title bar is back, with the menu bar below it. macOS always
+/// has its own frame and ignores the setting.
+pub(crate) fn unified(app: &BananaApp) -> bool {
+    SYSTEM_FRAME || app.settings.prefs.unified_title_bar
+}
+
+/// The height of the menu bar when the system draws the title bar.
+pub(crate) const MENU_HEIGHT: f32 = 26.0;
+
+/// Gives the window the system's title bar or takes it away, as the
+/// setting says; it works while the program runs. Sent when it changes.
+pub(crate) fn apply_frame(ctx: &egui::Context, app: &BananaApp) {
+    if SYSTEM_FRAME {
+        return;
+    }
+    let want = unified(app);
+    let id = egui::Id::new("window-frame-unified");
+    let shown = ctx.data(|d| d.get_temp::<bool>(id));
+    // The window starts as `lib.rs`' `run` made it from the saved setting.
+    if shown.unwrap_or(want) != want {
+        ctx.send_viewport_cmd(egui::ViewportCommand::Decorations(!want));
+    }
+    ctx.data_mut(|d| d.insert_temp(id, want));
+}
+
+/// The menu bar alone, under the system's title bar (`unified` off).
+pub(crate) fn menu_only(ui: &mut egui::Ui, app: &mut BananaApp) {
+    let bar = ui.max_rect();
+    let row = ui.spacing().interact_size.y;
+    let menus = Rect::from_min_max(
+        pos2(bar.left() + 6.0, bar.center().y - row / 2.0),
+        pos2(bar.right(), bar.center().y + row / 2.0),
+    );
+    ui.scope_builder(UiBuilder::new().max_rect(menus), |ui| {
+        crate::menus::menu_bar(ui, app)
+    });
+}
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 enum Button {
     Minimize,
