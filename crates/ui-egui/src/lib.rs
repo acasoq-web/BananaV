@@ -217,6 +217,17 @@ fn interface_graphics(graphics: safe_start::Graphics) -> eframe::egui_wgpu::Wgpu
     {
         setup.instance_descriptor.backends = backends;
     }
+    // Two-source blending, where the card has it, lets ClearType-style text
+    // blend each colour channel by its own coverage (`epaint::text::lcd`).
+    let base = std::sync::Arc::clone(&setup.device_descriptor);
+    setup.device_descriptor = std::sync::Arc::new(move |adapter| {
+        let mut descriptor = base(adapter);
+        let wanted = eframe::wgpu::Features::DUAL_SOURCE_BLENDING;
+        if adapter.features().contains(wanted) {
+            descriptor.required_features |= wanted;
+        }
+        descriptor
+    });
     eframe::egui_wgpu::WgpuSetup::CreateNew(setup)
 }
 
@@ -267,6 +278,17 @@ pub fn run() -> eframe::Result {
         options,
         Box::new(|cc| {
             theme::apply(&cc.egui_ctx);
+            // ClearType-style text (Options › Internal…), where the card can
+            // blend two sources; before the first frame draws any glyph.
+            let dual = cc.wgpu_render_state.as_ref().is_some_and(|state| {
+                state
+                    .device
+                    .features()
+                    .contains(eframe::wgpu::Features::DUAL_SOURCE_BLENDING)
+            });
+            egui::epaint::text::lcd::set_enabled(
+                dual && settings::UiSettings::load().prefs.cleartype_text,
+            );
             // Double-clicks as slow as the system takes them (Windows' half
             // second; egui's own is 0.3 s, which missed many).
             let delay = bv_platform::double_click_time().clamp(0.2, 0.9);

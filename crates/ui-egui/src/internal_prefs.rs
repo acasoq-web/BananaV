@@ -1096,6 +1096,7 @@ pub(crate) fn all() -> Vec<Pref> {
         flag!("Multicam show take numbers", prefs.take_numbers),
         flag!("fVideoPreviewScaleToFit", prefs.preview_scale_to_fit),
         flag!("Enable Envelope Painting", prefs.envelope_painting).internal(),
+        flag!("Use ClearType text (restart)", prefs.cleartype_text).internal(),
         flag!(
             "Double-click event edge to toggle Expanded Edit Mode",
             prefs.edge_expanded_edit

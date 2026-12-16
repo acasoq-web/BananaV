@@ -65,11 +65,13 @@ bv-banana = { path = "crates/banana" }
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 
-# egui_dock and egui-winit with BananaV's changes (see vendor/egui_dock/BANANAV.md
-# and vendor/egui-winit/BANANAV.md).
+# egui_dock, egui-winit, epaint and egui-wgpu with BananaV's changes (see
+# vendor/*/BANANAV.md).
 [patch.crates-io]
 egui_dock = { path = "vendor/egui_dock" }
 egui-winit = { path = "vendor/egui-winit" }
+epaint = { path = "vendor/epaint" }
+egui-wgpu = { path = "vendor/egui-wgpu" }
 
 [workspace.lints.rust]
 unsafe_code = "deny"
