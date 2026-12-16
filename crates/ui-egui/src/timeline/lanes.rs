@@ -5053,6 +5053,15 @@ fn drop_media(
         Some(d) => d.pointer,
         None => pointer,
     };
+    // Over the headers column (a track's mute, solo…, or the empty area where
+    // a new track would go) media is placed as if let go at the lanes' left
+    // edge at time 0.
+    let in_headers =
+        drag.is_media() && pointer.is_some_and(|p| l.headers.contains(p) && !l.lanes.contains(p));
+    let pointer = match pointer {
+        Some(p) if in_headers => Some(pos2(l.lanes.left(), p.y)),
+        p => p,
+    };
     let Some(pos) = pointer.filter(|p| l.lanes.contains(*p)) else {
         if app.media_drag.is_some() {
             view.snap_line = None;
@@ -5062,7 +5071,7 @@ fn drop_media(
     let released =
         ui.input(|i| i.pointer.any_released()) || app.os_drag.as_ref().is_some_and(|d| d.dropped);
     // Held near the tracks' sides, the view runs on, as VEGAS's.
-    if !released {
+    if !released && !in_headers {
         view.edge_scroll_x(ui, l, pos.x);
     }
     if drag.is_media() {
@@ -5182,15 +5191,18 @@ fn drop_media(
             .last()
             .zip(lengths.last())
             .map_or(Tick::ZERO, |(&s, &l)| s + l);
-        let t = view
-            .snap(
+        let t = if in_headers {
+            Tick::ZERO
+        } else {
+            view.snap(
                 app,
                 project,
                 view.time_at(l, pos.x),
                 &[Tick::ZERO, total],
                 &[],
             )
-            .max(Tick::ZERO);
+            .max(Tick::ZERO)
+        };
         let row = l.row_at(pos.y);
         let track = row.map(|r| r.track);
         // Let go below the tracks: on new tracks, even when there are
@@ -7196,6 +7208,73 @@ mod drop_tests {
         let last = p.tracks.last().expect("a track");
         assert_eq!(last.kind, TrackKind::Audio);
         assert_eq!(last.clips.len(), 1, "the file's event");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// A file let go over a track's header goes to the start of that track.
+    #[test]
+    fn a_file_dropped_on_a_track_header_goes_to_its_start() {
+        let dir = std::env::temp_dir().join(format!("bananav-cabecalho-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).expect("temp dir");
+        let file = dir.join("um segundo.wav");
+        wav(&file);
+        let ctx = egui::Context::default();
+        let mut app = BananaApp::new(ctx.clone());
+        app.load_demo();
+        app.timeline.view_start = Tick::from_seconds(2);
+        frame(&ctx, &mut app, &[], &[]);
+        // The header of the audio track whose lanes are at y 690.
+        let x = app.timeline.header_left_for_test() + 40.0;
+        TEST_CURSOR.with(|c| c.set(Some((x as i32, 690))));
+        let files = vec![file.clone()];
+        frame(&ctx, &mut app, &files, &[]);
+        frame(&ctx, &mut app, &files, &[]);
+        let ghosts = match &app.timeline.drop {
+            Some(Drop::Ghosts(g)) => g.clone(),
+            other => panic!("no drop preview: {other:?}"),
+        };
+        assert_eq!(ghosts[0].at, Tick::ZERO);
+        frame(&ctx, &mut app, &[], &files);
+        frame(&ctx, &mut app, &[], &[]);
+        TEST_CURSOR.with(|c| c.set(None));
+        assert!(
+            app.project()
+                .clips()
+                .any(|(t, c)| t.kind == TrackKind::Audio
+                    && c.start == Tick::ZERO
+                    && c.duration == Tick::from_seconds(1)),
+            "placed at the track's start"
+        );
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// The empty part of the headers column, where a new track would go,
+    /// takes the file too: a new track, at time 0.
+    #[test]
+    fn a_file_dropped_on_the_empty_headers_area_gets_a_new_track_at_start() {
+        let dir = std::env::temp_dir().join(format!("bananav-cabvazio-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).expect("temp dir");
+        let file = dir.join("um segundo.wav");
+        wav(&file);
+        let ctx = egui::Context::default();
+        let mut app = BananaApp::new(ctx.clone());
+        app.load_demo();
+        frame(&ctx, &mut app, &[], &[]);
+        let spot = app.below_tracks_spot_for_review(20.0).expect("room below");
+        let x = app.timeline.header_left_for_test() + 40.0;
+        TEST_CURSOR.with(|c| c.set(Some((x as i32, spot.y as i32))));
+        let files = vec![file.clone()];
+        frame(&ctx, &mut app, &files, &[]);
+        frame(&ctx, &mut app, &files, &[]);
+        let tracks = app.project().tracks.len();
+        frame(&ctx, &mut app, &[], &files);
+        frame(&ctx, &mut app, &[], &[]);
+        TEST_CURSOR.with(|c| c.set(None));
+        let p = app.project();
+        assert_eq!(p.tracks.len(), tracks + 1);
+        let last = p.tracks.last().expect("a track");
+        assert_eq!(last.clips.len(), 1);
+        assert_eq!(last.clips[0].start, Tick::ZERO);
         let _ = std::fs::remove_dir_all(&dir);
     }
 
