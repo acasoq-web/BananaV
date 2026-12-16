@@ -1226,10 +1226,12 @@ turned (`Compositor::plugin_on_card`, `transition_on_card`; the scene's
 the interface not reading the input — it reads still frames' only —,
 never failed there: `OFF_CARD`);
 other times a temporal plug-in reads are sent to the card
-(`ClipSource::on_card`, `DevicePicture::upload`), and a plug-in that
-renders only with CUDA ("needed") gets the processor's pictures through
-the card (`render_through_card`). Elsewhere (no NVIDIA card, Vulkan)
-pictures go to the processor and back. The
+(`ClipSource::on_card`, `DevicePicture::upload`). Direct renders also use
+CUDA for effects that support it, even when the video compositor preference
+is off: `render_through_card` uploads processor pictures and downloads the
+result. If no CUDA device is available or an optional CUDA render fails, it
+falls back to the processor; a plug-in that requires CUDA ("needed") cannot.
+Elsewhere (no NVIDIA card, Vulkan) pictures go to the processor and back. The
 interface's side is `crates/ui-egui/src/ofx.rs`: the scan, the lists, a
 plug-in's settings as it describes them, its keyframe controller and
 its overlay over the Video Preview. Every call into a plug-in's code —
