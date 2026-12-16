@@ -281,6 +281,9 @@ pub fn run() -> eframe::Result {
             // The computer's fonts behind egui's: Chinese, Japanese, Korean
             // and other scripts show their letters, not boxes.
             interface_fonts::install(&cc.egui_ctx, crate::i18n::language());
+            if settings::UiSettings::load().prefs.segoe_ui_font {
+                interface_fonts::install_segoe_ui(&cc.egui_ctx);
+            }
             app.startup(std::env::args_os().skip(1));
             Ok(Box::new(app))
         }),

@@ -5565,7 +5565,7 @@ fn paint_ghosts(
             pos2(r.right() - 5.0, r.bottom() - 3.0),
             Align2::RIGHT_BOTTOM,
             bv_core::timecode::format(g.duration, rate),
-            FontId::monospace(10.5),
+            crate::interface_fonts::digits(10.5),
             ON_EVENT,
         );
         cp.rect_stroke(

@@ -931,6 +931,10 @@ pub struct Prefs {
     /// Editing: "Move timeline cursor when clicking on an event".
     pub click_moves_cursor: bool,
 
+    /// Options › Internal…: "Use Segoe UI for interface text (Windows)" —
+    /// the system's font first for the interface's letters; read as the
+    /// program starts.
+    pub segoe_ui_font: bool,
     /// External Control & Automation: "Smooth and thin automation data
     /// after recording or drawing", "Set controls to default values when
     /// automation is turned off".
@@ -1166,6 +1170,7 @@ impl Default for Prefs {
             ripple_colors: true,
             right_button_selection: false,
             click_moves_cursor: true,
+            segoe_ui_font: false,
             thin_automation: true,
             automation_off_defaults: true,
             envelope_painting: true,

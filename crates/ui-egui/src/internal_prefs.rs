@@ -1097,6 +1097,11 @@ pub(crate) fn all() -> Vec<Pref> {
         flag!("fVideoPreviewScaleToFit", prefs.preview_scale_to_fit),
         flag!("Enable Envelope Painting", prefs.envelope_painting).internal(),
         flag!(
+            "Use Segoe UI for interface text (restart)",
+            prefs.segoe_ui_font
+        )
+        .internal(),
+        flag!(
             "Double-click event edge to toggle Expanded Edit Mode",
             prefs.edge_expanded_edit
         ),
