@@ -469,17 +469,17 @@ const WAVE: &[Spec] = &[
     Spec::Number(
         c"verticalPhase",
         c"Vertical phase",
-        0.0,
-        0.0,
-        1.0,
+        0.0000,
+        0.0000,
+        6.2832,
         c"Where the waves are.",
     ),
     Spec::Number(
         c"horizontalPhase",
         c"Horizontal phase",
-        0.0,
-        0.0,
-        1.0,
+        0.0000,
+        0.0000,
+        6.2832,
         c"Where the waves are.",
     ),
 ];
