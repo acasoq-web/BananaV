@@ -90,6 +90,15 @@ impl BananaApp {
 
     /// The compositor's settings window, while it is open.
     pub(crate) fn compositor_window(&mut self, ctx: &egui::Context) {
+        if self.is_tab_open(Tab::CompositorEditor)
+            || self.drawn_tabs.contains(&Tab::CompositorEditor)
+        {
+            return;
+        }
+        self.show_compositor(ctx, None);
+    }
+
+    pub(crate) fn show_compositor(&mut self, ctx: &egui::Context, docked: Option<&mut egui::Ui>) {
         let Some(w) = self.compositor_window else {
             return;
         };
@@ -116,33 +125,41 @@ impl BananaApp {
         let place =
             crate::ofx::place_of(crate::fx_window::FxTarget::Track(w.track), p, self.cursor);
         let mut open = true;
-        crate::floating::Window::new(title.clone())
-            .id(egui::Id::new(("compositor", w.track.0, w.parent)))
-            .open(&mut open)
-            .resizable(false)
-            .collapsible(false)
-            .show(ctx, |ui| {
-                let key = crate::ofx::EditorKey {
-                    owner: crate::ofx::EditorOwner::Compositor(w.track, w.parent),
-                    index: 0,
-                    id: fx.id.clone(),
-                };
-                if let Some(new) =
-                    crate::ofx::params(ui, &mut self.ofx, key, &fx, &place, 1, &title)
-                {
-                    let id = egui::Id::new(("compositor-params", w.track.0, w.parent));
-                    self.modify_merged(id, |p| {
-                        if let Some(t) = p.track_by_id_mut(w.track) {
-                            let slot = if w.parent {
-                                &mut t.parent_compositor
-                            } else {
-                                &mut t.compositor
-                            };
-                            *slot = Some(Box::new(new));
-                        }
-                    });
-                }
-            });
+        let is_docked = docked.is_some();
+        let mut draw = |ui: &mut egui::Ui| {
+            if !is_docked {
+                crate::dock::editor_dock_control(ui, self, Tab::CompositorEditor);
+            }
+            let key = crate::ofx::EditorKey {
+                owner: crate::ofx::EditorOwner::Compositor(w.track, w.parent),
+                index: 0,
+                id: fx.id.clone(),
+            };
+            if let Some(new) = crate::ofx::params(ui, &mut self.ofx, key, &fx, &place, 1, &title) {
+                let id = egui::Id::new(("compositor-params", w.track.0, w.parent));
+                self.modify_merged(id, |p| {
+                    if let Some(t) = p.track_by_id_mut(w.track) {
+                        let slot = if w.parent {
+                            &mut t.parent_compositor
+                        } else {
+                            &mut t.compositor
+                        };
+                        *slot = Some(Box::new(new));
+                    }
+                });
+            }
+        };
+        if let Some(ui) = docked {
+            draw(ui);
+        } else {
+            crate::floating::Window::new(title.clone())
+                .id(egui::Id::new("compositor-editor-window"))
+                .dockable(Tab::CompositorEditor)
+                .open(&mut open)
+                .resizable(false)
+                .collapsible(false)
+                .show(ctx, draw);
+        }
         if !open {
             self.compositor_window = None;
         }

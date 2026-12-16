@@ -239,10 +239,27 @@ impl BananaApp {
     }
 
     pub(crate) fn generated_media_window(&mut self, ctx: &egui::Context) {
+        if self.is_tab_open(crate::dock::Tab::GeneratedMediaEditor)
+            || self
+                .drawn_tabs
+                .contains(&crate::dock::Tab::GeneratedMediaEditor)
+        {
+            return;
+        }
         let Some(mut w) = self.generated_media.take() else {
             return;
         };
-        if w.show(ctx, self) {
+        if w.show(ctx, self, None) {
+            self.generated_media = Some(w);
+        }
+    }
+
+    pub(crate) fn generated_media_docked(&mut self, ui: &mut egui::Ui) {
+        let Some(mut w) = self.generated_media.take() else {
+            return;
+        };
+        let ctx = ui.ctx().clone();
+        if w.show(&ctx, self, Some(ui)) && self.generated_media.is_none() {
             self.generated_media = Some(w);
         }
     }
@@ -250,7 +267,12 @@ impl BananaApp {
 
 impl GeneratedMediaWindow {
     /// Shows the window; whether it stays open.
-    fn show(&mut self, ctx: &egui::Context, app: &mut BananaApp) -> bool {
+    fn show(
+        &mut self,
+        ctx: &egui::Context,
+        app: &mut BananaApp,
+        docked: Option<&mut egui::Ui>,
+    ) -> bool {
         let p = app.project();
         let Some(clip) = p.clip(self.clip) else {
             return false;
@@ -315,197 +337,198 @@ impl GeneratedMediaWindow {
         let is_plugin = matches!(generator, Generator::Plugin(_));
         let mut match_length = false;
         let mut measured: Option<f32> = None;
-        crate::floating::Window::new(title)
-            .id(egui::Id::new("generated-media-window"))
-            .collapsible(false)
-            .resizable(false)
-            .open(&mut open)
-            .show(ctx, |ui| {
-                let width = self.width.max(LEAST_WIDTH);
-                ui.set_width(width);
-                // Which generator, and its settings' columns on the right.
-                ui.horizontal(|ui| {
-                    let which = if video.is_some() {
-                        tr("Video Media Generator:")
-                    } else {
-                        tr("Audio Media Generator:")
-                    };
-                    ui.label(RichText::new(which).strong());
-                    ui.label(&plugin);
-                    ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                        ui.spacing_mut().item_spacing.x = 2.0;
-                        for n in (1..=3u8).rev() {
-                            let on = app.settings.fx_columns.clamp(1, 3) == n;
-                            if crate::fx_window::columns_button(ui, n, on, is_plugin).clicked() {
-                                app.settings.fx_columns = n;
-                            }
-                        }
-                    });
-                });
-                ui.separator();
-                // The frame's size and the media's duration; the help,
-                // Replace Plug-In, Match Event Length and Media Properties
-                // on the right.
-                ui.horizontal(|ui| {
-                    use crate::ofx_controls::field;
-                    let id =
-                        |name: &str| egui::Id::new(("generated-media-field", name.to_string()));
-                    if let Some(v) = video {
-                        ui.label(tr("Frame Size:"));
-                        // Even sizes, 16 to 8192 pixels.
-                        let typed = |t: String| {
-                            t.trim().parse::<u32>().ok().map(|n| n.clamp(16, 8192) & !1)
-                        };
-                        let w = field(ui, id("width"), &v.width.to_string(), 52.0, tr("Width"))
-                            .and_then(typed);
-                        ui.label("x");
-                        let h = field(ui, id("height"), &v.height.to_string(), 52.0, tr("Height"))
-                            .and_then(typed);
-                        if w.is_some() || h.is_some() {
-                            size = Some((w.unwrap_or(v.width), h.unwrap_or(v.height)));
-                        }
-                        ui.add_space(10.0);
-                    }
-                    ui.label(tr("Duration:"));
-                    let shown = self.length.clone();
-                    if let Some(t) = field(ui, id("duration"), &shown, 84.0, tr("Duration:")) {
-                        length = timecode::parse(&t, rate).filter(|d| *d > Tick::ZERO);
-                        self.length = match length {
-                            Some(d) => timecode::format(d, rate),
-                            None => timecode::format(own_length(&info, duration), rate),
-                        };
-                    }
-                    ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                        ui.spacing_mut().item_spacing.x = 2.0;
-                        if icon_button_ex(ui, Icon::Settings, tr("Media Properties"), false, true)
-                            .clicked()
-                        {
-                            properties = true;
-                        }
-                        if icon_button_ex(
-                            ui,
-                            Icon::FitLength,
-                            tr("Match Event Length"),
-                            false,
-                            true,
-                        )
-                        .clicked()
-                        {
-                            match_length = true;
-                        }
-                        let replace = icon_button_ex(
-                            ui,
-                            Icon::FxAdd,
-                            tr("Replace Plug-In"),
-                            false,
-                            !replacements.is_empty(),
-                        );
-                        egui::Popup::menu(&replace).show(|ui| {
-                            for (name, g) in &replacements {
-                                if crate::menus::item(ui, name) {
-                                    replacing = Some(g.clone());
-                                }
-                            }
-                        });
-                        if let Some(info) = &help {
-                            let r = icon_button_ex(ui, Icon::Help, tr("Plug-In Help"), false, true);
-                            egui::Popup::menu(&r).width(320.0).show(|ui| {
-                                ui.label(RichText::new(&plugin).strong());
-                                ui.label(tr(&info.description));
-                            });
-                        }
-                    });
-                });
-                // The preset, saved and deleted here.
-                ui.horizontal(|ui| {
-                    ui.label(tr("Preset:"));
+        let is_docked = docked.is_some();
+        let mut draw = |ui: &mut egui::Ui| {
+            if !is_docked {
+                crate::dock::editor_dock_control(ui, app, crate::dock::Tab::GeneratedMediaEditor);
+            }
+            let width = self.width.max(LEAST_WIDTH);
+            ui.set_width(width);
+            // Which generator, and its settings' columns on the right.
+            ui.horizontal(|ui| {
+                let which = if video.is_some() {
+                    tr("Video Media Generator:")
+                } else {
+                    tr("Audio Media Generator:")
+                };
+                ui.label(RichText::new(which).strong());
+                ui.label(&plugin);
+                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                     ui.spacing_mut().item_spacing.x = 2.0;
-                    ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                        if icon_button_ex(ui, Icon::Delete, tr("Delete Preset"), false, user_preset)
-                            .clicked()
-                        {
-                            delete = true;
+                    for n in (1..=3u8).rev() {
+                        let on = app.settings.fx_columns.clamp(1, 3) == n;
+                        if crate::fx_window::columns_button(ui, n, on, is_plugin).clicked() {
+                            app.settings.fx_columns = n;
                         }
-                        let named = !self.preset.trim().is_empty();
-                        if icon_button_ex(ui, Icon::Save, tr("Save Preset"), false, named).clicked()
-                        {
-                            save = true;
-                        }
-                        ui.add_space(4.0);
-                        let list = list_button(ui);
-                        egui::Popup::menu(&list).show(|ui| {
-                            for (name, g) in &presets {
-                                if crate::menus::check_item(ui, name, *g == generator, true, "") {
-                                    chosen = Some(g.clone());
-                                    self.preset = name.clone();
-                                }
-                            }
-                        });
-                        ui.add(
-                            egui::TextEdit::singleline(&mut self.preset)
-                                .desired_width(ui.available_width())
-                                .hint_text(tr("(Custom)")),
-                        );
-                    });
+                    }
                 });
-                ui.add_space(4.0);
-                let top = ui.min_rect().width();
-                match &generator {
-                    // An OFX generator's settings, as it describes them;
-                    // under them, once a parameter is animated (its
-                    // Animate button), the keyframe controller, as VEGAS's
-                    // Video Media Generators window has it at its foot.
-                    Generator::Plugin(fx) => {
-                        let columns = usize::from(app.settings.fx_columns.clamp(1, 3));
-                        if let (Some(place), Some(key)) = (place, editor.clone()) {
-                            let mut now = (**fx).clone();
-                            if let Some(new) = crate::ofx::params(
+            });
+            ui.separator();
+            // The frame's size and the media's duration; the help,
+            // Replace Plug-In, Match Event Length and Media Properties
+            // on the right.
+            ui.horizontal(|ui| {
+                use crate::ofx_controls::field;
+                let id = |name: &str| egui::Id::new(("generated-media-field", name.to_string()));
+                if let Some(v) = video {
+                    ui.label(tr("Frame Size:"));
+                    // Even sizes, 16 to 8192 pixels.
+                    let typed =
+                        |t: String| t.trim().parse::<u32>().ok().map(|n| n.clamp(16, 8192) & !1);
+                    let w = field(ui, id("width"), &v.width.to_string(), 52.0, tr("Width"))
+                        .and_then(typed);
+                    ui.label("x");
+                    let h = field(ui, id("height"), &v.height.to_string(), 52.0, tr("Height"))
+                        .and_then(typed);
+                    if w.is_some() || h.is_some() {
+                        size = Some((w.unwrap_or(v.width), h.unwrap_or(v.height)));
+                    }
+                    ui.add_space(10.0);
+                }
+                ui.label(tr("Duration:"));
+                let shown = self.length.clone();
+                if let Some(t) = field(ui, id("duration"), &shown, 84.0, tr("Duration:")) {
+                    length = timecode::parse(&t, rate).filter(|d| *d > Tick::ZERO);
+                    self.length = match length {
+                        Some(d) => timecode::format(d, rate),
+                        None => timecode::format(own_length(&info, duration), rate),
+                    };
+                }
+                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                    ui.spacing_mut().item_spacing.x = 2.0;
+                    if icon_button_ex(ui, Icon::Settings, tr("Media Properties"), false, true)
+                        .clicked()
+                    {
+                        properties = true;
+                    }
+                    if icon_button_ex(ui, Icon::FitLength, tr("Match Event Length"), false, true)
+                        .clicked()
+                    {
+                        match_length = true;
+                    }
+                    let replace = icon_button_ex(
+                        ui,
+                        Icon::FxAdd,
+                        tr("Replace Plug-In"),
+                        false,
+                        !replacements.is_empty(),
+                    );
+                    egui::Popup::menu(&replace).show(|ui| {
+                        for (name, g) in &replacements {
+                            if crate::menus::item(ui, name) {
+                                replacing = Some(g.clone());
+                            }
+                        }
+                    });
+                    if let Some(info) = &help {
+                        let r = icon_button_ex(ui, Icon::Help, tr("Plug-In Help"), false, true);
+                        egui::Popup::menu(&r).width(320.0).show(|ui| {
+                            ui.label(RichText::new(&plugin).strong());
+                            ui.label(tr(&info.description));
+                        });
+                    }
+                });
+            });
+            // The preset, saved and deleted here.
+            ui.horizontal(|ui| {
+                ui.label(tr("Preset:"));
+                ui.spacing_mut().item_spacing.x = 2.0;
+                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                    if icon_button_ex(ui, Icon::Delete, tr("Delete Preset"), false, user_preset)
+                        .clicked()
+                    {
+                        delete = true;
+                    }
+                    let named = !self.preset.trim().is_empty();
+                    if icon_button_ex(ui, Icon::Save, tr("Save Preset"), false, named).clicked() {
+                        save = true;
+                    }
+                    ui.add_space(4.0);
+                    let list = list_button(ui);
+                    egui::Popup::menu(&list).show(|ui| {
+                        for (name, g) in &presets {
+                            if crate::menus::check_item(ui, name, *g == generator, true, "") {
+                                chosen = Some(g.clone());
+                                self.preset = name.clone();
+                            }
+                        }
+                    });
+                    ui.add(
+                        egui::TextEdit::singleline(&mut self.preset)
+                            .desired_width(ui.available_width())
+                            .hint_text(tr("(Custom)")),
+                    );
+                });
+            });
+            ui.add_space(4.0);
+            let top = ui.min_rect().width();
+            match &generator {
+                // An OFX generator's settings, as it describes them;
+                // under them, once a parameter is animated (its
+                // Animate button), the keyframe controller, as VEGAS's
+                // Video Media Generators window has it at its foot.
+                Generator::Plugin(fx) => {
+                    let columns = usize::from(app.settings.fx_columns.clamp(1, 3));
+                    if let (Some(place), Some(key)) = (place, editor.clone()) {
+                        let mut now = (**fx).clone();
+                        if let Some(new) = crate::ofx::params(
+                            ui,
+                            &mut app.ofx,
+                            key.clone(),
+                            &now,
+                            &place,
+                            columns,
+                            title,
+                        ) {
+                            now = new;
+                        }
+                        native_edit = app.ofx.take_native_edit(&key);
+                        let tray = app.ofx.keyframes_height(&key, &now);
+                        if tray > 0.0 {
+                            // The bar between them sets its height.
+                            if let Some(h) = crate::fx_window::splitter(ui, tray, MOST_KEYS) {
+                                app.ofx.set_keyframes_height(&key, h);
+                            }
+                            let (keyed, to) = crate::ofx::keyframes(
                                 ui,
                                 &mut app.ofx,
-                                key.clone(),
+                                &key,
                                 &now,
                                 &place,
-                                columns,
-                                title,
-                            ) {
-                                now = new;
+                                tray.min(MOST_KEYS),
+                            );
+                            if let Some(k) = keyed {
+                                now = k;
                             }
-                            native_edit = app.ofx.take_native_edit(&key);
-                            let tray = app.ofx.keyframes_height(&key, &now);
-                            if tray > 0.0 {
-                                // The bar between them sets its height.
-                                if let Some(h) = crate::fx_window::splitter(ui, tray, MOST_KEYS) {
-                                    app.ofx.set_keyframes_height(&key, h);
-                                }
-                                let (keyed, to) = crate::ofx::keyframes(
-                                    ui,
-                                    &mut app.ofx,
-                                    &key,
-                                    &now,
-                                    &place,
-                                    tray.min(MOST_KEYS),
-                                );
-                                if let Some(k) = keyed {
-                                    now = k;
-                                }
-                                seek = to;
-                            }
-                            if now != **fx {
-                                chosen = Some(Generator::Plugin(Box::new(now)));
-                            }
+                            seek = to;
+                        }
+                        if now != **fx {
+                            chosen = Some(Generator::Plugin(Box::new(now)));
                         }
                     }
-                    _ => {
-                        egui::Grid::new("generated-media-settings")
-                            .num_columns(2)
-                            .spacing([10.0, 6.0])
-                            .show(ui, |ui| {
-                                self.settings_ui(ui, &generator, &mut chosen);
-                            });
-                    }
                 }
-                measured = Some(ui.min_rect().width().max(top));
-            });
+                _ => {
+                    egui::Grid::new("generated-media-settings")
+                        .num_columns(2)
+                        .spacing([10.0, 6.0])
+                        .show(ui, |ui| {
+                            self.settings_ui(ui, &generator, &mut chosen);
+                        });
+                }
+            }
+            measured = Some(ui.min_rect().width().max(top));
+        };
+        if let Some(ui) = docked {
+            draw(ui);
+        } else {
+            crate::floating::Window::new(title)
+                .id(egui::Id::new("generated-media-window"))
+                .dockable(crate::dock::Tab::GeneratedMediaEditor)
+                .collapsible(false)
+                .resizable(false)
+                .open(&mut open)
+                .show(ctx, draw);
+        }
         // The window as wide as its settings (VEGAS's least at least).
         if let Some(w) = measured
             && (w - self.width).abs() > 1.0

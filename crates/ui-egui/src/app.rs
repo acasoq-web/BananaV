@@ -526,7 +526,7 @@ pub struct BananaApp {
     tab_requests: Vec<(Tab, bool)>,
     /// The layout's tabs while it is being drawn (it is out of the app
     /// then): what `is_tab_open` answers from meanwhile.
-    drawn_tabs: Vec<Tab>,
+    pub(crate) drawn_tabs: Vec<Tab>,
     /// Ctrl+Alt+Shift+F11: the timeline maximized (the docking areas
     /// hidden and the track headers folded by it).
     pub(crate) timeline_maximized: bool,
@@ -623,7 +623,7 @@ thread_local! {
         const { std::cell::Cell::new(None) };
 }
 
-fn os_cursor() -> Option<(i32, i32)> {
+pub(crate) fn os_cursor() -> Option<(i32, i32)> {
     #[cfg(test)]
     {
         TEST_CURSOR.with(std::cell::Cell::get)
@@ -4866,7 +4866,12 @@ impl BananaApp {
             self.dock_peek = false;
         }
         let dock_hidden = self.settings.prefs.auto_hide_dock && !self.dock_peek;
+        if let Some(inner) = ctx.input(|i| i.viewport().inner_rect) {
+            let scale = ctx.pixels_per_point();
+            ctx.data_mut(|d| d.insert_temp(egui::Id::new("dock-main-inner"), (inner, scale)));
+        }
         let mut dock = self.dock.take().unwrap_or_else(dock::default_layout);
+        dock::remove_closed_editors(&mut dock, self);
         self.drawn_tabs.clear();
         self.drawn_tabs
             .extend(dock.iter_all_tabs().map(|(_, tab)| *tab));
@@ -4895,6 +4900,7 @@ impl BananaApp {
             self.follow_dock_peek(&ctx, area, dock::timeline_rect(&dock));
         }
         self.dock = Some(dock);
+        dock::follow_external_drag(&ctx, self);
         // The tabs its windows asked for while it was drawn.
         for (tab, toggle) in std::mem::take(&mut self.tab_requests) {
             self.show_tab(tab, toggle);
@@ -5272,7 +5278,7 @@ fn frame_trace(ctx: &egui::Context, start: std::time::Instant, shown: Option<Tic
 
 /// Junta pedidos feitos durante o quadro (ex.: o menu "⋯" abrindo uma janela
 /// enquanto as janelas estavam fora do app) ao estado das janelas.
-fn merge_windows(
+pub(crate) fn merge_windows(
     dst: &mut crate::clip_windows::ClipWindows,
     src: crate::clip_windows::ClipWindows,
 ) {

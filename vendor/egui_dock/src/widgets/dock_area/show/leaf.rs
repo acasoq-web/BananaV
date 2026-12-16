@@ -215,9 +215,7 @@ impl<Tab> DockArea<'_, Tab> {
         if self.draggable_tabs && drag_enabled && !on_button {
             // BananaV: the arrow over it; the moving pointer only while it
             // is held (a press that may drag the tab elsewhere).
-            if drag_response.is_pointer_button_down_on()
-                && ui.input(|i| i.pointer.primary_down())
-            {
+            if drag_response.is_pointer_button_down_on() && ui.input(|i| i.pointer.primary_down()) {
                 ui.output_mut(|o| o.cursor_icon = CursorIcon::Grab);
             }
             let is_being_dragged = ui.ctx().is_being_dragged(drag_id)
@@ -474,6 +472,10 @@ impl<Tab> DockArea<'_, Tab> {
 
             if is_being_dragged {
                 tabs_ui.output_mut(|o| o.cursor_icon = CursorIcon::Grabbing);
+                let leaf = self.dock_state[path]
+                    .get_leaf_mut()
+                    .expect("This node must be a leaf");
+                tab_viewer.on_tab_dragged(&mut leaf.tabs[tab_index.0], tabs_ui);
             }
 
             let (is_active, label, tab_style, closeable) = {
@@ -1640,8 +1642,7 @@ impl<Tab> DockArea<'_, Tab> {
 
             // Use rect.contains instead of response.hovered as the dragged tab covers
             // the underlying responses.
-            if state.drag_start.is_some() && rect.contains(pointer) && is_dragged_valid && !moving
-            {
+            if state.drag_start.is_some() && rect.contains(pointer) && is_dragged_valid && !moving {
                 let on_title_bar = tabbar_rect.contains(pointer);
                 let (dst, tab) = {
                     match self.tab_hover_rect {

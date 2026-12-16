@@ -213,10 +213,25 @@ impl BananaApp {
     }
 
     pub(crate) fn track_motion_window(&mut self, ctx: &egui::Context) {
+        if self.is_tab_open(crate::dock::Tab::TrackMotion)
+            || self.drawn_tabs.contains(&crate::dock::Tab::TrackMotion)
+        {
+            return;
+        }
         let Some(mut w) = self.track_motion.take() else {
             return;
         };
-        if w.show(ctx, self) && self.track_motion.is_none() {
+        if w.show(ctx, self, None) && self.track_motion.is_none() {
+            self.track_motion = Some(w);
+        }
+    }
+
+    pub(crate) fn track_motion_docked(&mut self, ui: &mut egui::Ui) {
+        let Some(mut w) = self.track_motion.take() else {
+            return;
+        };
+        let ctx = ui.ctx().clone();
+        if w.show(&ctx, self, Some(ui)) && self.track_motion.is_none() {
             self.track_motion = Some(w);
         }
     }
@@ -224,7 +239,12 @@ impl BananaApp {
 
 impl TrackMotionWindow {
     /// Shows the window; whether it stays open.
-    fn show(&mut self, ctx: &egui::Context, app: &mut BananaApp) -> bool {
+    fn show(
+        &mut self,
+        ctx: &egui::Context,
+        app: &mut BananaApp,
+        docked: Option<&mut egui::Ui>,
+    ) -> bool {
         let p = app.project().clone();
         let Some(track) = p.track(self.track) else {
             return false;
@@ -257,62 +277,73 @@ impl TrackMotionWindow {
             (Row::Glow, _) => PresetValue::Glow(motion.glow.at(t)),
         };
         let mut open = true;
+        let is_docked = docked.is_some();
         let mut edits: Vec<Edit> = Vec::new();
         let mut seek: Option<Tick> = None;
-        crate::floating::Window::new(title)
-            .id(egui::Id::new("track-motion-window"))
-            .collapsible(false)
-            .resizable(true)
-            .default_size([940.0, 640.0])
-            .open(&mut open)
-            .show(ctx, |ui| {
-                // The TrackMotion keyboard context, while the window (its
-                // own OS window) has the keys.
-                if !ui.ctx().embed_viewports()
-                    && ui.input(|i| i.focused)
-                    && !ui.ctx().egui_wants_keyboard_input()
-                {
-                    let before = app.key_focus;
-                    app.key_focus = crate::keymap::Context::TrackMotion;
-                    crate::keymap::dispatch(app, ui.ctx());
-                    app.key_focus = before;
+        let mut draw = |ui: &mut egui::Ui| {
+            if !is_docked {
+                crate::dock::editor_dock_control(ui, app, crate::dock::Tab::TrackMotion);
+            }
+            // The TrackMotion keyboard context, while the window (its
+            // own OS window) has the keys.
+            if !is_docked
+                && !ui.ctx().embed_viewports()
+                && ui.input(|i| i.focused)
+                && !ui.ctx().egui_wants_keyboard_input()
+            {
+                let before = app.key_focus;
+                app.key_focus = crate::keymap::Context::TrackMotion;
+                crate::keymap::dispatch(app, ui.ctx());
+                app.key_focus = before;
+            }
+            for k in std::mem::take(&mut app.track_motion_keys) {
+                self.key(k);
+            }
+            self.presets_row(ui, app, &current, &mut edits);
+            self.toolbar(ui, mode, &mut edits);
+            ui.add_space(4.0);
+            let strip_h = 3.0 * ROW_H + RULER_H + 8.0;
+            let body_h = (ui.available_height() - strip_h - 8.0).max(260.0);
+            ui.horizontal(|ui| {
+                ui.set_height(body_h);
+                ui.allocate_ui_with_layout(
+                    vec2(290.0, body_h),
+                    Layout::top_down(Align::LEFT),
+                    |ui| {
+                        egui::ScrollArea::vertical()
+                            .id_salt("track-motion-props")
+                            .auto_shrink([false, false])
+                            .show(ui, |ui| {
+                                if self.three_d && self.row == Row::Position {
+                                    self.properties_3d(ui, &motion, t, out, &mut edits);
+                                } else {
+                                    self.properties(ui, &motion, &tf, t, out, &mut edits);
+                                }
+                            });
+                    },
+                );
+                let size = vec2(ui.available_width().max(0.0), body_h);
+                if self.three_d {
+                    self.workspace_3d(ui, &motion, t, out, size, &mut edits);
+                } else {
+                    self.workspace(ui, &motion, &tf, t, out, size, &mut edits);
                 }
-                for k in std::mem::take(&mut app.track_motion_keys) {
-                    self.key(k);
-                }
-                self.presets_row(ui, app, &current, &mut edits);
-                self.toolbar(ui, mode, &mut edits);
-                ui.add_space(4.0);
-                let strip_h = 3.0 * ROW_H + RULER_H + 8.0;
-                let body_h = (ui.available_height() - strip_h - 8.0).max(260.0);
-                ui.horizontal(|ui| {
-                    ui.set_height(body_h);
-                    ui.allocate_ui_with_layout(
-                        vec2(290.0, body_h),
-                        Layout::top_down(Align::LEFT),
-                        |ui| {
-                            egui::ScrollArea::vertical()
-                                .id_salt("track-motion-props")
-                                .auto_shrink([false, false])
-                                .show(ui, |ui| {
-                                    if self.three_d && self.row == Row::Position {
-                                        self.properties_3d(ui, &motion, t, out, &mut edits);
-                                    } else {
-                                        self.properties(ui, &motion, &tf, t, out, &mut edits);
-                                    }
-                                });
-                        },
-                    );
-                    let size = vec2(ui.available_width(), body_h);
-                    if self.three_d {
-                        self.workspace_3d(ui, &motion, t, out, size, &mut edits);
-                    } else {
-                        self.workspace(ui, &motion, &tf, t, out, size, &mut edits);
-                    }
-                });
-                ui.add_space(4.0);
-                self.keyframes(ui, &p, &motion, t, &mut edits, &mut seek);
             });
+            ui.add_space(4.0);
+            self.keyframes(ui, &p, &motion, t, &mut edits, &mut seek);
+        };
+        if let Some(ui) = docked {
+            draw(ui);
+        } else {
+            crate::floating::Window::new(title)
+                .id(egui::Id::new("track-motion-window"))
+                .dockable(crate::dock::Tab::TrackMotion)
+                .collapsible(false)
+                .resizable(true)
+                .default_size([940.0, 640.0])
+                .open(&mut open)
+                .show(ctx, draw);
+        }
         if let Some(at) = seek {
             app.seek(at);
         }

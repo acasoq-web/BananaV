@@ -29,6 +29,9 @@ pub trait TabViewer {
     /// Called after each tab button is shown, so you can add a tooltip, check for clicks, etc.
     fn on_tab_button(&mut self, _tab: &mut Self::Tab, _response: &egui::Response) {}
 
+    /// Called while a tab is being dragged, with the pointer in the dock viewport.
+    fn on_tab_dragged(&mut self, _tab: &mut Self::Tab, _ui: &Ui) {}
+
     /// This is called when the `_tab` gets closed by the user.
     ///
     /// Returns an `OnCloseResponse` which determines what happens to the tab after this function gets called.

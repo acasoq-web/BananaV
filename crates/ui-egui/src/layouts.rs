@@ -117,7 +117,9 @@ pub fn dock_from_value(
     }
     let mut value = value.clone();
     fill(&mut value);
-    serde_json::from_value(value).map_err(|e| e.to_string())
+    let mut dock = serde_json::from_value(value).map_err(|e| e.to_string())?;
+    crate::dock::remove_editor_tabs(&mut dock);
+    Ok(dock)
 }
 
 /// "Alt+D, 4": the keys that recall slot `n`.

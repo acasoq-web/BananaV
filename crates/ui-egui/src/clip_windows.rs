@@ -235,11 +235,46 @@ impl ClipWindows {
         }
     }
 
+    pub(crate) fn close_fx(&mut self) {
+        self.fx = None;
+    }
+
+    pub(crate) fn has_fx(&self) -> bool {
+        self.fx.is_some()
+    }
+
+    pub(crate) fn fx_title(&self, app: &BananaApp) -> Option<String> {
+        let w = self.fx.as_ref()?;
+        Some(if w.node == Node::PanCrop {
+            tr("Event Pan/Crop").to_string()
+        } else {
+            w.target.title(app.project())
+        })
+    }
+
+    pub(crate) fn fx_docked(&mut self, ui: &mut egui::Ui, app: &mut BananaApp) {
+        let Some(mut w) = self.fx.take() else {
+            return;
+        };
+        let ctx = ui.ctx().clone();
+        let presets = self.presets.get_or_insert_with(Presets::load);
+        let mut chooser = None;
+        if w.show(&ctx, app, presets, &mut chooser, Some(ui)) {
+            self.fx = Some(w);
+        }
+        if chooser.is_some() {
+            self.chooser = chooser;
+        }
+    }
+
     fn fx_windows(&mut self, ctx: &egui::Context, app: &mut BananaApp) {
         let presets = self.presets.get_or_insert_with(Presets::load);
-        if let Some(mut w) = self.fx.take() {
+        if !app.is_tab_open(Tab::FxEditor)
+            && !app.drawn_tabs.contains(&Tab::FxEditor)
+            && let Some(mut w) = self.fx.take()
+        {
             let mut chooser = None;
-            if w.show(ctx, app, presets, &mut chooser) {
+            if w.show(ctx, app, presets, &mut chooser, None) {
                 self.fx = Some(w);
             }
             if chooser.is_some() {

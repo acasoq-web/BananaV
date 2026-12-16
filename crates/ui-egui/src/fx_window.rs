@@ -716,6 +716,7 @@ impl FxWindow {
         app: &mut BananaApp,
         presets: &mut Presets,
         chooser: &mut Option<Chooser>,
+        docked: Option<&mut egui::Ui>,
     ) -> bool {
         let project = app.project().clone();
         let Some(chain) = self.target.chain(&project) else {
@@ -755,7 +756,8 @@ impl FxWindow {
             self.node,
             natural,
         );
-        if app.settings.prefs.fx_window_resize && self.fitted.as_ref() != Some(&fit) {
+        let is_docked = docked.is_some();
+        if !is_docked && app.settings.prefs.fx_window_resize && self.fitted.as_ref() != Some(&fit) {
             let nodes =
                 chain.len() + usize::from(self.target.fixed(&project, chain.len()).is_some());
             let size = match (self.node, natural) {
@@ -781,85 +783,95 @@ impl FxWindow {
             };
             crate::floating::resize(ctx, egui::Id::new("janela-fx"), size);
         }
-        self.fitted = Some(fit);
+        self.fitted = (!is_docked).then_some(fit);
         let title = self.target.title(&project);
         let mut open = true;
-        let shown = crate::floating::Window::new(title.clone())
-            .id(egui::Id::new("janela-fx"))
-            .open(&mut open)
-            .collapsible(false)
-            .resizable(true)
-            .default_size(if plugin_page {
-                [480.0, 380.0]
-            } else {
-                [940.0, 640.0]
-            })
-            .min_size([360.0, 220.0])
-            .show(ctx, |ui| {
-                // The keys, while this window (an OS window of its own) has
-                // them, are the program's, as VEGAS's (see below): the
-                // transport's first, before the page takes them.
-                let program_keys = !ui.ctx().embed_viewports()
-                    && ui.input(|i| i.focused)
-                    && !ui.ctx().egui_wants_keyboard_input();
-                if program_keys {
-                    app.transport_keys(ui.ctx());
-                }
-                let top = ui.cursor().top();
-                let name = self.target.name(&project);
-                let header = match (self.node, self.target) {
-                    (Node::PanCrop, _) => trf!("Event Pan/Crop: {}", name),
-                    (_, FxTarget::Transition(..)) => trf!("Transition: {}", name),
-                    (Node::Effect(_), _) => format!("{title}: {name}"),
-                };
-                // The name, and the Columns buttons on the right (a
-                // plug-in's settings in one, two or three columns).
-                let mut width = ui
-                    .horizontal(|ui| {
-                        let name = ui.label(RichText::new(header).strong().size(14.0));
-                        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                            ui.spacing_mut().item_spacing.x = 2.0;
-                            for n in (1..=3u8).rev() {
-                                let on = app.settings.fx_columns.clamp(1, 3) == n;
-                                if columns_button(ui, n, on, plugin_page).clicked() {
-                                    app.settings.fx_columns = n;
-                                }
+        let mut draw = |ui: &mut egui::Ui| {
+            if !is_docked {
+                crate::dock::editor_dock_control(ui, app, crate::dock::Tab::FxEditor);
+            }
+            // The keys, while this window (an OS window of its own) has
+            // them, are the program's, as VEGAS's (see below): the
+            // transport's first, before the page takes them.
+            let program_keys = !is_docked
+                && !ui.ctx().embed_viewports()
+                && ui.input(|i| i.focused)
+                && !ui.ctx().egui_wants_keyboard_input();
+            if program_keys {
+                app.transport_keys(ui.ctx());
+            }
+            let top = ui.cursor().top();
+            let name = self.target.name(&project);
+            let header = match (self.node, self.target) {
+                (Node::PanCrop, _) => trf!("Event Pan/Crop: {}", name),
+                (_, FxTarget::Transition(..)) => trf!("Transition: {}", name),
+                (Node::Effect(_), _) => format!("{title}: {name}"),
+            };
+            // The name, and the Columns buttons on the right (a
+            // plug-in's settings in one, two or three columns).
+            let mut width = ui
+                .horizontal(|ui| {
+                    let name = ui.label(RichText::new(header).strong().size(14.0));
+                    ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                        ui.spacing_mut().item_spacing.x = 2.0;
+                        for n in (1..=3u8).rev() {
+                            let on = app.settings.fx_columns.clamp(1, 3) == n;
+                            if columns_button(ui, n, on, plugin_page).clicked() {
+                                app.settings.fx_columns = n;
                             }
-                        });
-                        name.rect.width() + 3.0 * 26.0 + 24.0
-                    })
-                    .inner;
-                width = width.max(self.chain_row(ui, app, &chain, chooser));
-                width = width.max(self.preset_row(ui, app, &project, &chain, presets));
-                ui.separator();
-                let page_top = ui.cursor().top();
-                let page = match self.node {
-                    Node::PanCrop => {
-                        self.pan_crop(ui, app, &project);
-                        None
-                    }
-                    Node::Effect(i) => self.effect_editor(ui, app, &chain, i, chooser),
-                };
-                // The other keys, while this window (an OS window of its
-                // own) has them, are the program's, as VEGAS's: Ctrl+Z
-                // undoes… The clipboard's, Delete and Ctrl+arrows stay the
-                // page's (its keyframes').
-                if program_keys && !ui.ctx().egui_wants_keyboard_input() {
-                    ui.input_mut(|i| {
-                        i.events.retain(|e| match e {
-                            egui::Event::Copy | egui::Event::Cut | egui::Event::Paste(_) => false,
-                            egui::Event::Key { key, modifiers, .. } => !matches!(
-                                (key, modifiers.command),
-                                (egui::Key::V | egui::Key::Delete, _)
-                                    | (egui::Key::ArrowLeft | egui::Key::ArrowRight, true)
-                            ),
-                            _ => true,
-                        })
+                        }
                     });
-                    crate::keymap::dispatch(app, ui.ctx());
+                    name.rect.width() + 3.0 * 26.0 + 24.0
+                })
+                .inner;
+            width = width.max(self.chain_row(ui, app, &chain, chooser));
+            width = width.max(self.preset_row(ui, app, &project, &chain, presets));
+            ui.separator();
+            let page_top = ui.cursor().top();
+            let page = match self.node {
+                Node::PanCrop => {
+                    self.pan_crop(ui, app, &project);
+                    None
                 }
-                page.map(|p| vec2(width.max(p.x), page_top - top + p.y))
-            });
+                Node::Effect(i) => self.effect_editor(ui, app, &chain, i, chooser),
+            };
+            // The other keys, while this window (an OS window of its
+            // own) has them, are the program's, as VEGAS's: Ctrl+Z
+            // undoes… The clipboard's, Delete and Ctrl+arrows stay the
+            // page's (its keyframes').
+            if program_keys && !ui.ctx().egui_wants_keyboard_input() {
+                ui.input_mut(|i| {
+                    i.events.retain(|e| match e {
+                        egui::Event::Copy | egui::Event::Cut | egui::Event::Paste(_) => false,
+                        egui::Event::Key { key, modifiers, .. } => !matches!(
+                            (key, modifiers.command),
+                            (egui::Key::V | egui::Key::Delete, _)
+                                | (egui::Key::ArrowLeft | egui::Key::ArrowRight, true)
+                        ),
+                        _ => true,
+                    })
+                });
+                crate::keymap::dispatch(app, ui.ctx());
+            }
+            page.map(|p| vec2(width.max(p.x), page_top - top + p.y))
+        };
+        let shown = if let Some(ui) = docked {
+            Some(draw(ui))
+        } else {
+            crate::floating::Window::new(title.clone())
+                .id(egui::Id::new("janela-fx"))
+                .dockable(crate::dock::Tab::FxEditor)
+                .open(&mut open)
+                .collapsible(false)
+                .resizable(true)
+                .default_size(if plugin_page {
+                    [480.0, 380.0]
+                } else {
+                    [940.0, 640.0]
+                })
+                .min_size([360.0, 220.0])
+                .show(ctx, draw)
+        };
         if let Some(Some(natural)) = shown {
             self.natural = Some(natural);
         }
