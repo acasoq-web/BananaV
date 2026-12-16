@@ -121,6 +121,8 @@ pub fn effect_descriptor(kind: SetKind, file: &CStr) -> PropSet {
     s.define_int(kOfxImageEffectPluginPropHostFrameThreading, Some(1), &[1]);
     s.define_ptr(kOfxImageEffectPluginPropOverlayInteractV1, Some(1));
     s.define_ptr(kOfxImageEffectPluginPropOverlayInteractV2, Some(1));
+    #[cfg(windows)]
+    s.define_ptr(c"OfxImageEffectPluginPropHWndInteractV1", Some(1));
     s.define_int(kOfxImageEffectPropSupportsMultiResolution, Some(1), &[1]);
     s.define_int(kOfxImageEffectPropSupportsTiles, Some(1), &[1]);
     s.define_int(kOfxImageEffectPropTemporalClipAccess, Some(1), &[0]);

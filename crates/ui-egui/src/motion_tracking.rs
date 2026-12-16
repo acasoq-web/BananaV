@@ -145,24 +145,38 @@ impl BananaApp {
 
     /// The window, while open.
     pub(crate) fn motion_tracking_window(&mut self, ctx: &egui::Context) {
-        if !self.motion.open {
+        if !self.motion.open
+            || self.is_tab_open(crate::dock::Tab::MotionTracking)
+            || self.drawn_tabs.contains(&crate::dock::Tab::MotionTracking)
+        {
             return;
         }
         let mut open = true;
         crate::floating::Window::new(tr("Motion Tracking"))
             .id(egui::Id::new("rastreamento-de-movimento"))
+            .dockable(crate::dock::Tab::MotionTracking)
             .collapsible(false)
             .resizable(false)
             .open(&mut open)
             .show(ctx, |ui| {
+                crate::dock::editor_dock_control(ui, self, crate::dock::Tab::MotionTracking);
                 ui.set_width(270.0);
                 window_ui(ui, self);
             });
         if !open {
-            self.motion.open = false;
-            self.engine.cancel_tracking();
-            self.motion.running = None;
+            self.close_motion_tracking();
         }
+    }
+
+    pub(crate) fn motion_tracking_docked(&mut self, ui: &mut egui::Ui) {
+        ui.set_min_width(270.0);
+        window_ui(ui, self);
+    }
+
+    pub(crate) fn close_motion_tracking(&mut self) {
+        self.motion.open = false;
+        self.engine.cancel_tracking();
+        self.motion.running = None;
     }
 }
 

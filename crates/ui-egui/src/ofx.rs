@@ -192,6 +192,8 @@ pub struct OfxUi {
     ctx: Option<egui::Context>,
     scan: Arc<Mutex<ScanState>>,
     editors: HashMap<EditorKey, Editor>,
+    #[cfg(windows)]
+    native_edit: Option<EditorKey>,
     /// The overlay of the settings open, and whether they were shown in
     /// this frame.
     overlay: Option<(EditorKey, FxPlace)>,
@@ -283,6 +285,8 @@ impl Default for OfxUi {
             ctx: None,
             scan: Arc::new(Mutex::new(ScanState::Idle)),
             editors: HashMap::new(),
+            #[cfg(windows)]
+            native_edit: None,
             overlay: None,
             overlay_seen: false,
             pen: false,
@@ -321,6 +325,17 @@ fn cache_path() -> Option<PathBuf> {
 }
 
 impl OfxUi {
+    pub(crate) fn take_native_edit(&mut self, key: &EditorKey) -> bool {
+        #[cfg(windows)]
+        if self.native_edit.as_ref() == Some(key) {
+            self.native_edit = None;
+            return true;
+        }
+        #[cfg(not(windows))]
+        let _ = key;
+        false
+    }
+
     pub fn new(ctx: egui::Context) -> OfxUi {
         OfxUi {
             ctx: Some(ctx),
@@ -572,6 +587,119 @@ struct Editor {
     /// The values the instance has.
     values: BTreeMap<String, PluginParam>,
     shown: bool,
+    #[cfg(windows)]
+    native: Option<NativePanel>,
+    #[cfg(windows)]
+    native_error: Option<String>,
+    #[cfg(windows)]
+    native_parent: Option<String>,
+}
+
+#[cfg(windows)]
+struct NativePanel {
+    panel: bv_ofx::HwndInteract,
+    window: bv_platform::EmbeddedWindow,
+    placed: Option<[i32; 4]>,
+    clip: Option<[i32; 4]>,
+}
+
+#[cfg(windows)]
+#[allow(unsafe_code)]
+fn native_panel(ui: &mut Ui, editor: &mut Editor, parent: &str, time: f64) -> f32 {
+    let parent = if ui.ctx().embed_viewports() || ui.ctx().viewport_id() == egui::ViewportId::ROOT {
+        crate::floating::main_title()
+    } else {
+        crate::i18n::os_text(parent)
+    };
+    if editor.native_parent.as_deref() != Some(parent.as_str()) {
+        editor.native = None;
+        editor.native_error = None;
+        editor.native_parent = Some(parent.clone());
+    }
+    if editor.native.is_none() && editor.native_error.is_none() {
+        if let Some(handle) = bv_platform::window_handle(&parent) {
+            match bv_platform::EmbeddedWindow::open(handle, 0, 0, 1, 1) {
+                Some(window) => {
+                    match unsafe {
+                        bv_ofx::HwndInteract::open(
+                            Arc::clone(&editor.instance),
+                            window.handle(),
+                            time,
+                        )
+                    } {
+                        Ok(panel) => {
+                            editor.native = Some(NativePanel {
+                                panel,
+                                window,
+                                placed: None,
+                                clip: None,
+                            });
+                        }
+                        Err(error) => editor.native_error = Some(error),
+                    }
+                }
+                None => {
+                    editor.native_error = Some("Could not create the native panel window".into())
+                }
+            }
+        } else {
+            ui.ctx()
+                .request_repaint_after(std::time::Duration::from_millis(50));
+        }
+    }
+    if let Some(error) = &editor.native_error {
+        ui.colored_label(theme::error(), error);
+        return 0.0;
+    }
+    let Some(native) = &mut editor.native else {
+        return ui
+            .allocate_exact_size(vec2(600.0, 500.0), Sense::hover())
+            .0
+            .width();
+    };
+    native.panel.set_time(time);
+    let ppp = ui.ctx().pixels_per_point();
+    let (preferred_w, preferred_h) = native.panel.size();
+    let w = preferred_w.max((ui.available_width() * ppp).clamp(0.0, 8192.0) as i32);
+    let visible_height = ui.clip_rect().max.y - ui.cursor().min.y.max(ui.clip_rect().min.y);
+    let h = preferred_h.max((visible_height * ppp).clamp(0.0, 8192.0) as i32);
+    let (rect, _) = ui.allocate_exact_size(vec2(w as f32 / ppp, h as f32 / ppp), Sense::hover());
+    let place = [
+        (rect.min.x * ppp).round() as i32,
+        (rect.min.y * ppp).round() as i32,
+        w,
+        h,
+    ];
+    if native.placed != Some(place) {
+        native.window.place(place[0], place[1], w, h);
+        if let Err(error) = native.panel.resize(w, h) {
+            editor.native_error = Some(error);
+        }
+        native.placed = Some(place);
+    }
+    let clipped = ui.clip_rect().intersect(rect);
+    let clip = [
+        ((clipped.min.x - rect.min.x) * ppp).round() as i32,
+        ((clipped.min.y - rect.min.y) * ppp).round() as i32,
+        ((clipped.max.x - rect.min.x) * ppp).round() as i32,
+        ((clipped.max.y - rect.min.y) * ppp).round() as i32,
+    ];
+    let visible = clipped.is_positive()
+        && !egui::Popup::is_any_open(ui.ctx())
+        && !crate::floating::modal(ui.ctx());
+    if visible && native.clip != Some(clip) {
+        if native.window.set_clip(clip) {
+            native.clip = Some(clip);
+        } else {
+            editor.native_error = Some("Could not clip the native panel window".into());
+        }
+    }
+    native
+        .window
+        .set_visible(visible && editor.native_error.is_none());
+    ui.ctx()
+        .request_repaint_after(std::time::Duration::from_millis(50));
+    rect.width()
 }
 
 /// Where an effect works: the frame rate, its owner's time at the cursor
@@ -802,6 +930,12 @@ fn editor<'a>(
                 setup,
                 values: BTreeMap::new(),
                 shown: true,
+                #[cfg(windows)]
+                native: None,
+                #[cfg(windows)]
+                native_error: None,
+                #[cfg(windows)]
+                native_parent: None,
             },
         );
         if let Some(e) = ofx.editors.get_mut(key) {
@@ -849,6 +983,7 @@ pub fn params(
     fx: &PluginFx,
     place: &FxPlace,
     columns: usize,
+    parent: &str,
 ) -> Option<PluginFx> {
     let (infos, overlay, plugin) = match editor(ofx, &key, fx, place) {
         Ok(e) => (
@@ -869,19 +1004,6 @@ pub fn params(
     // As wide as its rows (measured last frame): the window fits them.
     let width_id = egui::Id::new(("ofx-rows-width", &key.id, key.index));
     let width: f32 = ui.data(|d| d.get_temp(width_id)).unwrap_or(440.0);
-    header(ui, &key, info, &infos, own, width);
-    if let Some(m) = ofx
-        .editors
-        .get(&key)
-        .and_then(|e| e.instance.persistent_message())
-    {
-        let color = match m.severity {
-            Severity::Error | Severity::Fatal => theme::error(),
-            _ => theme::text_dim(),
-        };
-        ui.label(RichText::new(say(own, &m.text)).color(color));
-    }
-    ui.add_space(4.0);
     // An FX chain's effect: the preview keeps the picture it gives it, for
     // the plug-in to read (an analysis's button).
     if matches!(key.owner, EditorOwner::Fx(_)) && !ofx.watch_held {
@@ -899,11 +1021,85 @@ pub fn params(
         ofx.overlay_seen = true;
     }
     let mut new = fx.clone();
+    #[cfg(windows)]
+    if let Some(e) = ofx.editors.get_mut(&key)
+        && let Some(native) = &e.native
+    {
+        native.panel.set_time(frames(place.time, place.rate));
+        let changed = native.panel.take_changes();
+        let values = e.instance.values();
+        for name in changed {
+            if let Some((_, a)) = values.iter().find(|(n, _)| *n == name)
+                && let Some(p) = plugin_param(a, place.rate)
+            {
+                new.params.insert(name, p);
+            }
+        }
+        if new.params != fx.params && matches!(key.owner, EditorOwner::Generator(_)) {
+            ofx.native_edit = Some(key.clone());
+        }
+        e.values = new.params.clone();
+    }
     let mut touched: Vec<String> = Vec::new();
+    #[cfg(windows)]
+    let native_chosen = if ofx
+        .editors
+        .get(&key)
+        .is_some_and(|e| e.instance.has_hwnd_panel())
+    {
+        let id = egui::Id::new(("ofx-native-tab", &key));
+        let mut selected = ui.data(|d| d.get_temp(id)).unwrap_or(false);
+        ui.horizontal(|ui| {
+            ui.selectable_value(&mut selected, false, tr("Parameters"));
+            ui.selectable_value(&mut selected, true, tr("Custom"));
+        });
+        ui.data_mut(|d| d.insert_temp(id, selected));
+        selected
+    } else {
+        false
+    };
+    #[cfg(not(windows))]
+    let native_chosen = {
+        let _ = parent;
+        false
+    };
+    #[cfg(windows)]
+    if !native_chosen && let Some(native) = ofx.editors.get(&key).and_then(|e| e.native.as_ref()) {
+        native.window.set_visible(false);
+    }
+    if !native_chosen {
+        header(ui, &key, info, &infos, own, width);
+    }
+    if let Some(m) = ofx
+        .editors
+        .get(&key)
+        .and_then(|e| e.instance.persistent_message())
+    {
+        let color = match m.severity {
+            Severity::Error | Severity::Fatal => theme::error(),
+            _ => theme::text_dim(),
+        };
+        ui.label(RichText::new(say(own, &m.text)).color(color));
+    }
+    ui.add_space(4.0);
     // In `columns` columns side by side (the FX window's Columns buttons),
     // in order, about as many rows in each.
     let columns = columns.max(1);
-    let rows_width = {
+    let rows_width = if native_chosen {
+        #[cfg(windows)]
+        {
+            native_panel(
+                ui,
+                ofx.editors.get_mut(&key)?,
+                parent,
+                frames(place.time, place.rate),
+            )
+        }
+        #[cfg(not(windows))]
+        {
+            0.0
+        }
+    } else {
         let mut ctx = Rows {
             ofx: &mut *ofx,
             key: &key,
@@ -1001,7 +1197,7 @@ pub fn params(
             grids.response.rect.width().ceil()
         }
     };
-    if (rows_width - width).abs() > 0.5 {
+    if rows_width > 16.0 && (rows_width - width).abs() > 0.5 {
         ui.data_mut(|d| d.insert_temp(width_id, rows_width));
         ui.ctx().request_repaint();
     }
@@ -4116,6 +4312,71 @@ pub fn overlay_ui(ui: &Ui, app: &mut BananaApp, nav: &egui::Response, frame: Rec
 mod tests {
     use super::*;
     use bv_timeline::PluginValue;
+
+    #[cfg(windows)]
+    #[test]
+    fn native_panel_tabs_place_the_header_only_on_parameters() {
+        use egui_kittest::Harness;
+        use egui_kittest::kittest::Queryable;
+
+        crate::i18n::set_language(crate::i18n::Language::English);
+        let binary = bv_ofx::Binary::built_in(
+            "native-tab-layout-test",
+            bv_ofx_testplug::OfxGetNumberOfPlugins,
+            bv_ofx_testplug::OfxGetPlugin,
+            None,
+        );
+        bv_ofx::registry().add_built_in(binary).unwrap();
+        let info = bv_ofx::registry()
+            .info("org.bananav.test.Gradient")
+            .unwrap();
+        let fx = plugin_fx(&info);
+        let key = EditorKey {
+            owner: EditorOwner::Generator(MediaId(1)),
+            index: 0,
+            id: fx.id.clone(),
+        };
+        let place = FxPlace {
+            rate: FrameRate::FPS_30,
+            time: Tick::ZERO,
+            duration: Tick::from_seconds(10),
+            size: (640, 480),
+            map: Affine::from_fn(|p| p),
+            span: (Tick::ZERO, Tick::from_seconds(10)),
+            origin: None,
+        };
+        let drawn_key = key.clone();
+        let mut h = Harness::builder()
+            .with_size(vec2(900.0, 800.0))
+            .build_ui_state(
+                move |ui, ofx: &mut OfxUi| {
+                    params(ui, ofx, drawn_key.clone(), &fx, &place, 1, "");
+                },
+                OfxUi::default(),
+            );
+        h.run_steps(3);
+        assert!(h.query_by_label("About").is_some());
+        assert!(h.query_by_label("Custom").is_none());
+        let editor = h.state_mut().editors.get_mut(&key).unwrap();
+        editor.instance.effect().props.set_ptr(
+            c"OfxImageEffectPluginPropHWndInteractV1",
+            std::ptr::without_provenance(1),
+        );
+        editor.native_error = Some("Test panel".into());
+        editor.native_parent = Some(crate::floating::main_title());
+        h.run_steps(3);
+        assert!(
+            h.get_by_label("Parameters").rect().bottom() <= h.get_by_label("About").rect().top()
+        );
+        assert!(h.query_by_label("?").is_some());
+        h.get_by_label("Custom").click_accesskit();
+        h.run_steps(3);
+        assert!(h.query_by_label("About").is_none());
+        assert!(h.query_by_label("?").is_none());
+        h.get_by_label("Parameters").click_accesskit();
+        h.run_steps(3);
+        assert!(h.query_by_label("About").is_some());
+    }
 
     /// Rich text's runs follow the text: past an insertion they move,
     /// across a deletion they shrink, inside it they go.

@@ -103,6 +103,8 @@ struct State {
     last_frame: u64,
     /// Owned by the main window already.
     owned: bool,
+    #[cfg(windows)]
+    watching_move: bool,
 }
 
 /// Sets the size of the content of the dialog with the id `id` (its OS
@@ -129,6 +131,7 @@ pub struct Window<'open> {
     default_pos: Option<Pos2>,
     pivot: Option<Align2>,
     anchor: Option<(Align2, Vec2)>,
+    dockable: Option<crate::dock::Tab>,
 }
 
 impl<'open> Window<'open> {
@@ -144,11 +147,17 @@ impl<'open> Window<'open> {
             default_pos: None,
             pivot: None,
             anchor: None,
+            dockable: None,
         }
     }
 
     pub fn id(mut self, id: Id) -> Self {
         self.id = Some(id);
+        self
+    }
+
+    pub(crate) fn dockable(mut self, tab: crate::dock::Tab) -> Self {
+        self.dockable = Some(tab);
         self
     }
 
@@ -214,6 +223,10 @@ impl<'open> Window<'open> {
             st.centered_for = None;
             st.centerings = 0;
             st.owned = false;
+            #[cfg(windows)]
+            {
+                st.watching_move = false;
+            }
         }
         st.last_frame = frame;
         let auto = !self.resizable;
@@ -240,6 +253,12 @@ impl<'open> Window<'open> {
             st.pos = Some((main.center() - size / 2.0).max(main.min));
             st.centered_for = Some(size);
             st.centerings += 1;
+        }
+        if !st.owned
+            && let Some(pos) = crate::dock::external_window_position(ctx, id)
+        {
+            st.pos = Some(pos);
+            st.centerings = 2;
         }
         let mut builder = ViewportBuilder::default()
             .with_title(crate::i18n::os_text(self.title.clone()))
@@ -271,6 +290,10 @@ impl<'open> Window<'open> {
         let passes = ctx.options(|o| o.max_passes);
         ctx.options_mut(|o| o.max_passes = std::num::NonZeroUsize::MIN);
         let out = ctx.show_viewport_immediate(viewport, builder, |ui, _class| {
+            if let Some(pos) = crate::dock::external_window_position(ui.ctx(), id) {
+                ui.ctx()
+                    .send_viewport_cmd(egui::ViewportCommand::OuterPosition(pos));
+            }
             let add = add.take()?;
             let fill = ui.visuals().window_fill;
             let out = if auto {
@@ -326,6 +349,24 @@ impl<'open> Window<'open> {
             st.owned = bv_platform::set_window_owner(&self.title, &main_title());
             if !st.owned {
                 ctx.request_repaint_after(std::time::Duration::from_millis(50));
+            }
+        }
+        #[cfg(windows)]
+        if let Some(tab) = self.dockable
+            && !st.watching_move
+        {
+            if let Some(handle) = bv_platform::window_handle(&crate::i18n::os_text(&self.title)) {
+                st.watching_move = bv_platform::watch_window_moves(handle, tab as usize);
+            }
+            let failed = !st.watching_move;
+            let changed = ctx.data_mut(|d| {
+                let key = id.with("dock-watch-failed");
+                let changed = d.get_temp::<bool>(key) != Some(failed);
+                d.insert_temp(key, failed);
+                changed
+            });
+            if changed {
+                ctx.request_repaint();
             }
         }
         ctx.data_mut(|d| d.insert_temp(state_id, st));

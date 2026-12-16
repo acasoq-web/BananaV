@@ -16,6 +16,8 @@ mod monitor;
 mod plugin_window;
 mod process;
 mod screen;
+#[cfg(windows)]
+mod window_move;
 
 pub use awake::KeepAwake;
 pub use crash::{on_crash, set_restart};
@@ -32,6 +34,8 @@ pub use plugin_window::{
 };
 pub use process::{end_with_this_process, protocol_output};
 pub use screen::{AppWindow, Grab, app_windows, grab_area, grab_window};
+#[cfg(windows)]
+pub use window_move::{WindowMove, watch_window_moves, window_moves};
 
 /// Where this user's settings go: `%APPDATA%` on Windows,
 /// `~/Library/Application Support` on macOS, `$XDG_CONFIG_HOME` (or

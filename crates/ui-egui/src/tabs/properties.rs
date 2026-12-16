@@ -233,7 +233,15 @@ pub fn ui(ui: &mut egui::Ui, app: &mut BananaApp) {
                     id: fx.id.clone(),
                 };
                 if let Some(place) = crate::ofx::transition_place(&project, id, false, app.cursor)
-                    && let Some(new) = crate::ofx::params(ui, &mut app.ofx, key, &fx, &place, 1)
+                    && let Some(new) = crate::ofx::params(
+                        ui,
+                        &mut app.ofx,
+                        key,
+                        &fx,
+                        &place,
+                        1,
+                        &crate::floating::main_title(),
+                    )
                 {
                     c.transition_fx = Some(Box::new(new));
                 }
@@ -550,7 +558,15 @@ fn plugin_settings(ui: &mut egui::Ui, app: &mut BananaApp, clip: ClipId, i: usiz
     let cursor = app.ofx.cursor_of(&key).unwrap_or(app.cursor);
     let place = crate::ofx::place_of(target, app.project(), cursor);
     let mut fx = *fx;
-    if let Some(changed) = crate::ofx::params(ui, &mut app.ofx, key.clone(), &fx, &place, 1) {
+    if let Some(changed) = crate::ofx::params(
+        ui,
+        &mut app.ofx,
+        key.clone(),
+        &fx,
+        &place,
+        1,
+        &crate::floating::main_title(),
+    ) {
         fx = changed;
     }
     let tray = app.ofx.keyframes_height(&key, &fx);

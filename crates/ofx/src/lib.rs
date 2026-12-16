@@ -12,6 +12,8 @@ pub mod effect;
 #[cfg(windows)]
 mod gl;
 mod guard;
+#[cfg(windows)]
+mod hwnd_interact;
 pub mod info;
 pub mod instance;
 pub mod interact;
@@ -49,6 +51,8 @@ pub fn opengl_overlays() -> bool {
     false
 }
 pub use guard::{Crash, take_crashes};
+#[cfg(windows)]
+pub use hwnd_interact::HwndInteract;
 
 /// The stack a thread that calls plug-ins should have, as hosts give
 /// their render threads: plug-ins' code may recurse deeply, and Windows'

@@ -14,7 +14,7 @@ use serde::{Deserialize, Serialize};
 use crate::app::BananaApp;
 use crate::app::actions::LayoutPreset;
 use crate::egui::{
-    Color32, CornerRadius, Id, Margin, Rect, Sense, Stroke, StrokeKind, Ui, WidgetText, vec2,
+    Color32, CornerRadius, Id, Margin, Pos2, Rect, Sense, Stroke, StrokeKind, Ui, WidgetText, vec2,
 };
 use crate::tabs;
 use crate::theme;
@@ -44,6 +44,12 @@ pub enum Tab {
     /// The Transform window: the controls of the event the Video Preview's
     /// Transform mode works on (`tabs::transform`).
     Transform,
+    FxEditor,
+    GeneratedMediaEditor,
+    CompositorEditor,
+    MotionTracking,
+    /// The editor for the current video track's motion.
+    TrackMotion,
     /// The timeline: fixed in its place (no tab, never closed or floated),
     /// the other windows docked around it, as VEGAS's.
     Timeline,
@@ -93,8 +99,24 @@ impl Tab {
             Tab::LoudnessMeters => tr("Loudness Meters"),
             Tab::Compositors => tr("Compositors"),
             Tab::Transform => tr("Transform"),
+            Tab::FxEditor => tr("Event FX"),
+            Tab::GeneratedMediaEditor => tr("Media Generator"),
+            Tab::CompositorEditor => tr("Compositing Mode"),
+            Tab::MotionTracking => tr("Motion Tracking"),
+            Tab::TrackMotion => tr("Track Motion"),
             Tab::Timeline => tr("Timeline"),
         }
+    }
+
+    fn is_editor(self) -> bool {
+        matches!(
+            self,
+            Tab::FxEditor
+                | Tab::GeneratedMediaEditor
+                | Tab::CompositorEditor
+                | Tab::MotionTracking
+                | Tab::TrackMotion
+        )
     }
 
     /// The name on the window's tab: VEGAS calls the generators' window
@@ -103,6 +125,348 @@ impl Tab {
         match self {
             Tab::Generators => tr("Media Generator"),
             t => t.title(),
+        }
+    }
+}
+
+pub(crate) fn remove_editor_tabs(dock: &mut DockState<Tab>) {
+    while let Some(path) = dock.find_tab_from(|tab| tab.is_editor()) {
+        dock.remove_tab(path);
+    }
+}
+
+pub(crate) fn remove_closed_editors(dock: &mut DockState<Tab>, app: &BananaApp) {
+    for (tab, open) in [
+        (Tab::FxEditor, app.clip_windows.has_fx()),
+        (Tab::GeneratedMediaEditor, app.generated_media.is_some()),
+        (Tab::CompositorEditor, app.compositor_window.is_some()),
+        (Tab::MotionTracking, app.motion.open),
+        (Tab::TrackMotion, app.track_motion.is_some()),
+    ] {
+        if !open && let Some(path) = dock.find_tab(&tab) {
+            dock.remove_tab(path);
+        }
+    }
+}
+
+fn editor_drop_target(dock: &DockState<Tab>, pos: Pos2) -> Option<(NodeIndex, u8, Rect)> {
+    let tree = dock.main_surface();
+    tree.iter().enumerate().find_map(|(i, node)| {
+        let tabs = node.tabs()?;
+        let rect = node.rect()?;
+        if !rect.contains(pos) || rect.width() <= 0.0 || rect.height() <= 0.0 {
+            return None;
+        }
+        let x = (pos.x - rect.left()) / rect.width();
+        let y = (pos.y - rect.top()) / rect.height();
+        let distances = [x, 1.0 - x, y, 1.0 - y];
+        let (edge, distance) = distances
+            .into_iter()
+            .enumerate()
+            .min_by(|a, b| a.1.total_cmp(&b.1))?;
+        let side = if distance < 0.25 || tabs.contains(&Tab::Timeline) {
+            edge as u8 + 1
+        } else {
+            0
+        };
+        let mut highlight = rect;
+        match side {
+            1 => highlight.max.x = rect.center().x,
+            2 => highlight.min.x = rect.center().x,
+            3 => highlight.max.y = rect.center().y,
+            4 => highlight.min.y = rect.center().y,
+            _ => {}
+        }
+        Some((NodeIndex(i), side, highlight))
+    })
+}
+
+fn dock_editor_at(dock: &mut DockState<Tab>, tab: Tab, pos: Pos2) -> bool {
+    let Some((node, side, _)) = editor_drop_target(dock, pos) else {
+        return false;
+    };
+    let tree = dock.main_surface_mut();
+    match side {
+        0 => tree[node].append_tab(tab),
+        1 => {
+            tree.split_left(node, 0.5, vec![tab]);
+        }
+        2 => {
+            tree.split_right(node, 0.5, vec![tab]);
+        }
+        3 => {
+            tree.split_above(node, 0.5, vec![tab]);
+        }
+        _ => {
+            tree.split_below(node, 0.5, vec![tab]);
+        }
+    }
+    true
+}
+
+#[derive(Clone, Copy)]
+struct ExternalDrag {
+    tab: Tab,
+    grab: crate::egui::Vec2,
+    native: bool,
+    allow: bool,
+}
+
+fn external_drag_id() -> Id {
+    Id::new("dock-external-drag")
+}
+
+fn floating_id(tab: Tab) -> Id {
+    match tab {
+        Tab::FxEditor => Id::new("janela-fx"),
+        Tab::GeneratedMediaEditor => Id::new("generated-media-window"),
+        Tab::CompositorEditor => Id::new("compositor-editor-window"),
+        Tab::MotionTracking => Id::new("rastreamento-de-movimento"),
+        Tab::TrackMotion => Id::new("track-motion-window"),
+        _ => Id::new(("floating-panel", tab)),
+    }
+}
+
+pub(crate) fn external_window_position(ctx: &crate::egui::Context, id: Id) -> Option<Pos2> {
+    let drag: ExternalDrag = ctx.data(|d| d.get_temp(external_drag_id()))?;
+    if floating_id(drag.tab) != id {
+        return None;
+    }
+    let (x, y) = crate::app::os_cursor()?;
+    let scale = ctx.pixels_per_point();
+    Some((crate::egui::pos2(x as f32, y as f32) - drag.grab) / scale)
+}
+
+pub(crate) fn follow_external_drag(ctx: &crate::egui::Context, app: &mut BananaApp) {
+    #[cfg(windows)]
+    follow_native_moves(ctx, app);
+    let Some(drag): Option<ExternalDrag> = ctx.data(|d| d.get_temp(external_drag_id())) else {
+        return;
+    };
+    let Some((inner, scale)): Option<(Rect, f32)> =
+        ctx.data(|d| d.get_temp(Id::new("dock-main-inner")))
+    else {
+        return;
+    };
+    let Some((x, y)) = crate::app::os_cursor() else {
+        ctx.data_mut(|d| {
+            d.remove::<ExternalDrag>(external_drag_id());
+            d.remove::<Pos2>(Id::new("dock-editor-drag"));
+        });
+        app.notify(tr("Could not track the window drag."));
+        return;
+    };
+    let screen = crate::egui::pos2(x as f32 / scale, y as f32 / scale);
+    let pos = screen - inner.min.to_vec2();
+    let allow = if drag.native {
+        drag.allow
+    } else {
+        app.settings.prefs.floating_dock != ctx.input(|i| i.modifiers.command)
+    };
+    let target = allow
+        && app
+            .dock
+            .as_ref()
+            .is_some_and(|dock| editor_drop_target(dock, pos).is_some());
+    ctx.data_mut(|d| {
+        if target {
+            d.insert_temp(Id::new("dock-editor-drag"), pos);
+        } else {
+            d.remove::<Pos2>(Id::new("dock-editor-drag"));
+        }
+    });
+    if bv_platform::main_button_down() {
+        ctx.request_repaint_after(std::time::Duration::from_millis(16));
+    } else {
+        if target
+            && let Some(dock) = &mut app.dock
+            && dock_editor_at(dock, drag.tab, pos)
+        {
+            app.floating_panels.retain(|t| *t != drag.tab);
+        }
+        ctx.data_mut(|d| {
+            d.remove::<ExternalDrag>(external_drag_id());
+            d.remove::<Pos2>(Id::new("dock-editor-drag"));
+        });
+        ctx.request_repaint();
+    }
+}
+
+#[cfg(windows)]
+fn follow_native_moves(ctx: &crate::egui::Context, app: &mut BananaApp) {
+    for event in bv_platform::window_moves() {
+        follow_native_move(ctx, app, event);
+    }
+}
+
+#[cfg(windows)]
+fn follow_native_move(
+    ctx: &crate::egui::Context,
+    app: &mut BananaApp,
+    event: bv_platform::WindowMove,
+) {
+    let root: Option<(Rect, f32)> = ctx.data(|d| d.get_temp(Id::new("dock-main-inner")));
+    let tab = Tab::ALL
+        .into_iter()
+        .chain([
+            Tab::FxEditor,
+            Tab::GeneratedMediaEditor,
+            Tab::CompositorEditor,
+            Tab::MotionTracking,
+            Tab::TrackMotion,
+        ])
+        .find(|tab| *tab as usize == event.id);
+    let pos = root.zip(event.position).map(|((inner, scale), (x, y))| {
+        crate::egui::pos2(x as f32 / scale, y as f32 / scale) - inner.min.to_vec2()
+    });
+    let target = tab.zip(pos).filter(|(tab, pos)| {
+        let floating = match tab {
+            Tab::FxEditor => app.clip_windows.has_fx(),
+            Tab::GeneratedMediaEditor => app.generated_media.is_some(),
+            Tab::CompositorEditor => app.compositor_window.is_some(),
+            Tab::MotionTracking => app.motion.open,
+            Tab::TrackMotion => app.track_motion.is_some(),
+            _ => app.floating_panels.contains(tab),
+        };
+        floating
+            && app
+                .dock
+                .as_ref()
+                .is_some_and(|dock| dock.find_tab(tab).is_none())
+            && app.settings.prefs.floating_dock != event.ctrl
+            && app
+                .dock
+                .as_ref()
+                .is_some_and(|dock| editor_drop_target(dock, *pos).is_some())
+    });
+    if event.finished {
+        if let Some((tab, pos)) = target
+            && let Some(dock) = &mut app.dock
+            && dock_editor_at(dock, tab, pos)
+        {
+            app.floating_panels.retain(|t| *t != tab);
+        }
+        ctx.data_mut(|d| d.remove::<Pos2>(Id::new("dock-editor-drag")));
+    } else {
+        ctx.data_mut(|d| {
+            if let Some((_, pos)) = target {
+                d.insert_temp(Id::new("dock-editor-drag"), pos);
+            } else {
+                d.remove::<Pos2>(Id::new("dock-editor-drag"));
+            }
+        });
+    }
+    ctx.request_repaint();
+}
+
+/// A floating editor's grip: the dock position is in the main viewport's coordinates.
+pub(crate) fn editor_dock_control(ui: &mut Ui, app: &mut BananaApp, tab: Tab) {
+    #[cfg(windows)]
+    if !ui.ctx().embed_viewports()
+        && !ui
+            .ctx()
+            .data(|d| d.get_temp::<bool>(floating_id(tab).with("dock-watch-failed")))
+            .unwrap_or(false)
+    {
+        return;
+    }
+    let mut dock_now = false;
+    ui.horizontal(|ui| {
+        dock_now = ui.button(tr("Dock")).clicked();
+        let response = ui
+            .add(crate::egui::Label::new(tr("Drag to dock")).sense(Sense::drag()))
+            .on_hover_text(if app.settings.prefs.floating_dock {
+                tr("Hold Ctrl to keep the window floating.")
+            } else {
+                tr("Hold Ctrl while dragging to dock the window.")
+            });
+        let root = ui
+            .ctx()
+            .data(|d| d.get_temp::<(Rect, f32)>(Id::new("dock-main-inner")));
+        let is_root = ui.ctx().viewport_id() == crate::egui::ViewportId::ROOT;
+        let screen_cursor = crate::app::os_cursor();
+        if response.drag_started()
+            && !ui.ctx().embed_viewports()
+            && bv_platform::main_button_down()
+            && let (Some(_), Some((x, y)), Some(outer)) =
+                (root, screen_cursor, ui.input(|i| i.viewport().outer_rect))
+        {
+            let screen = crate::egui::pos2(x as f32, y as f32);
+            let grab = screen - outer.min * ui.ctx().pixels_per_point();
+            let allow = app.settings.prefs.floating_dock != ui.input(|i| i.modifiers.command);
+            ui.ctx().data_mut(|d| {
+                d.insert_temp(
+                    external_drag_id(),
+                    ExternalDrag {
+                        tab,
+                        grab,
+                        native: true,
+                        allow,
+                    },
+                )
+            });
+            ui.ctx().request_repaint();
+        }
+        let pointer = ui.input(|i| {
+            let pos = i.pointer.interact_pos()?;
+            if is_root {
+                Some(pos)
+            } else if let (Some((inner, scale)), Some((x, y))) = (root, screen_cursor) {
+                Some(crate::egui::pos2(x as f32 / scale, y as f32 / scale) - inner.min.to_vec2())
+            } else {
+                Some(pos + (i.viewport().inner_rect?.min - root?.0.min))
+            }
+        });
+        let allow = app.settings.prefs.floating_dock != ui.input(|i| i.modifiers.command);
+        let key = Id::new("dock-editor-drag");
+        let native_drag = ui
+            .ctx()
+            .data(|d| d.get_temp::<ExternalDrag>(external_drag_id()))
+            .is_some();
+        if native_drag {
+            ui.ctx().data_mut(|d| {
+                if let Some(mut drag) = d.get_temp::<ExternalDrag>(external_drag_id())
+                    && drag.tab == tab
+                    && drag.native
+                {
+                    drag.allow = allow;
+                    d.insert_temp(external_drag_id(), drag);
+                }
+            });
+        }
+        if response.dragged() && !native_drag {
+            ui.ctx().data_mut(|d| {
+                if allow {
+                    if let Some(pos) = pointer {
+                        d.insert_temp(key, pos);
+                    }
+                } else {
+                    d.remove::<Pos2>(key);
+                }
+            });
+            ui.ctx().request_repaint();
+        }
+        if response.drag_stopped() && !native_drag {
+            ui.ctx().data_mut(|d| d.remove::<Pos2>(key));
+            let docked = if allow
+                && let Some(pos) = pointer
+                && let Some(dock) = &mut app.dock
+            {
+                dock_editor_at(dock, tab, pos)
+            } else {
+                false
+            };
+            if docked {
+                app.floating_panels.retain(|t| *t != tab);
+            }
+            ui.ctx().request_repaint();
+        }
+    });
+    if dock_now {
+        if tab.is_editor() {
+            app.show_tab(tab, false);
+        } else {
+            app.dock_request = Some(DockRequest::Dock(tab));
         }
     }
 }
@@ -318,7 +682,7 @@ fn apply(dock: &mut DockState<Tab>, app: &mut BananaApp, req: DockRequest) {
                 && let Some(path) = dock.find_tab(&tab)
             {
                 dock.remove_tab(path);
-                if !app.floating_panels.contains(&tab) {
+                if !tab.is_editor() && !app.floating_panels.contains(&tab) {
                     app.floating_panels.push(tab);
                 }
             }
@@ -348,31 +712,23 @@ impl BananaApp {
 /// closing it closes the window, as a docked tab's close button does.
 pub fn floating_windows(ctx: &crate::egui::Context, app: &mut BananaApp) {
     for tab in app.floating_panels.clone() {
+        if app.drawn_tabs.contains(&tab) {
+            continue;
+        }
         let mut open = true;
-        let mut dock = false;
         crate::floating::Window::new(tab.tab_label())
             .id(Id::new(("floating-panel", tab)))
+            .dockable(tab)
             .resizable(true)
             .default_size(vec2(560.0, 420.0))
             .min_size(vec2(240.0, 160.0))
             .open(&mut open)
             .show(ctx, |ui| {
-                ui.horizontal(|ui| {
-                    if ui
-                        .button(tr("Dock"))
-                        .on_hover_text(tr("Puts this window back into the layout."))
-                        .clicked()
-                    {
-                        dock = true;
-                    }
-                });
-                ui.separator();
+                editor_dock_control(ui, app, tab);
                 let mut t = tab;
                 Viewer { app: &mut *app }.ui(ui, &mut t);
             });
-        if dock {
-            app.dock_request = Some(DockRequest::Dock(tab));
-        } else if !open {
+        if !open {
             app.floating_panels.retain(|t| *t != tab);
         }
     }
@@ -549,7 +905,39 @@ impl TabViewer for Viewer<'_> {
     }
 
     fn title(&mut self, tab: &mut Tab) -> WidgetText {
+        if *tab == Tab::FxEditor
+            && let Some(title) = self.app.clip_windows.fx_title(self.app)
+        {
+            return title.into();
+        }
         tab.tab_label().into()
+    }
+
+    fn on_tab_dragged(&mut self, tab: &mut Tab, ui: &Ui) {
+        if *tab == Tab::Timeline || ui.ctx().embed_viewports() || !bv_platform::main_button_down() {
+            return;
+        }
+        let Some((inner, scale)): Option<(Rect, f32)> =
+            ui.ctx().data(|d| d.get_temp(Id::new("dock-main-inner")))
+        else {
+            return;
+        };
+        let Some((x, y)) = crate::app::os_cursor() else {
+            return;
+        };
+        let screen = crate::egui::pos2(x as f32 / scale, y as f32 / scale);
+        if !inner.contains(screen) {
+            let drag = ExternalDrag {
+                tab: *tab,
+                grab: vec2(30.0, 15.0) * scale,
+                native: false,
+                allow: false,
+            };
+            ui.ctx()
+                .data_mut(|d| d.insert_temp(external_drag_id(), drag));
+            self.app.dock_request = Some(DockRequest::Float(*tab));
+            ui.ctx().request_repaint();
+        }
     }
 
     fn leaf_buttons_width(&self) -> f32 {
@@ -605,6 +993,18 @@ impl TabViewer for Viewer<'_> {
 
     fn is_closeable(&self, tab: &Tab) -> bool {
         *tab != Tab::Timeline
+    }
+
+    fn on_close(&mut self, tab: &mut Tab) -> egui_dock::widgets::tab_viewer::OnCloseResponse {
+        match *tab {
+            Tab::TrackMotion => self.app.track_motion = None,
+            Tab::GeneratedMediaEditor => self.app.generated_media = None,
+            Tab::CompositorEditor => self.app.compositor_window = None,
+            Tab::MotionTracking => self.app.close_motion_tracking(),
+            Tab::FxEditor => self.app.clip_windows.close_fx(),
+            _ => {}
+        }
+        egui_dock::widgets::tab_viewer::OnCloseResponse::Close
     }
 
     fn allowed_in_windows(&self, tab: &mut Tab) -> bool {
@@ -686,6 +1086,7 @@ impl TabViewer for Viewer<'_> {
                 Tab::Master => Context::MixingDesk,
                 Tab::EditDetails => Context::EditDetails,
                 Tab::MixingConsole => Context::MixingConsole,
+                Tab::TrackMotion => Context::TrackMotion,
                 _ => Context::TrackView,
             };
         }
@@ -709,6 +1110,19 @@ impl TabViewer for Viewer<'_> {
             Tab::MixingConsole => tabs::console::ui(ui, app),
             Tab::LoudnessMeters => tabs::loudness::ui(ui, app),
             Tab::Compositors => tabs::compositors::ui(ui, app),
+            Tab::FxEditor => {
+                let mut windows = std::mem::take(&mut app.clip_windows);
+                windows.fx_docked(ui, app);
+                crate::app::merge_windows(&mut windows, std::mem::take(&mut app.clip_windows));
+                app.clip_windows = windows;
+            }
+            Tab::GeneratedMediaEditor => app.generated_media_docked(ui),
+            Tab::CompositorEditor => {
+                let ctx = ui.ctx().clone();
+                app.show_compositor(&ctx, Some(ui));
+            }
+            Tab::MotionTracking => app.motion_tracking_docked(ui),
+            Tab::TrackMotion => app.track_motion_docked(ui),
             // While it draws, `app.timeline` is a stand-in.
             Tab::Timeline => {
                 let mut timeline = std::mem::take(&mut app.timeline);
@@ -793,6 +1207,20 @@ pub fn show(ui: &mut Ui, dock: &mut DockState<Tab>, app: &mut BananaApp) {
         .show_leaf_collapse_buttons(false)
         .floating_tabs_dock(floating_dock)
         .show_inside(ui, &mut Viewer { app });
+    if let Some(pos) = ui
+        .ctx()
+        .data(|d| d.get_temp::<Pos2>(Id::new("dock-editor-drag")))
+        && let Some((_, _, rect)) = editor_drop_target(dock, pos)
+    {
+        ui.painter()
+            .rect_filled(rect, 0.0, Color32::from_rgba_unmultiplied(80, 140, 230, 70));
+        ui.painter().rect_stroke(
+            rect,
+            0.0,
+            Stroke::new(1.0, Color32::from_rgb(100, 160, 240)),
+            StrokeKind::Inside,
+        );
+    }
     // Its edge dragged (not the main window resized): the new width stays.
     if let (Some((now, whole)), Some(before)) = (master_width(dock), before)
         && (whole - before).abs() < 0.5
@@ -992,6 +1420,168 @@ mod tests {
             );
         h.run_steps(2);
         h.state().clone()
+    }
+
+    #[test]
+    fn editor_drop_respects_target_and_timeline() {
+        let mut dock = drawn();
+        let explorer = dock.find_tab(&Tab::Explorer).unwrap();
+        let target = dock[explorer.node_path()].rect().unwrap().center();
+        assert!(dock_editor_at(&mut dock, Tab::FxEditor, target));
+        assert_eq!(
+            dock.find_tab(&Tab::FxEditor).unwrap().node_path(),
+            dock.find_tab(&Tab::Explorer).unwrap().node_path()
+        );
+
+        let mut dock = drawn();
+        let timeline = dock.find_tab(&Tab::Timeline).unwrap();
+        let target = dock[timeline.node_path()].rect().unwrap().center();
+        assert!(dock_editor_at(&mut dock, Tab::TrackMotion, target));
+        assert_ne!(
+            dock.find_tab(&Tab::TrackMotion).unwrap().node_path(),
+            dock.find_tab(&Tab::Timeline).unwrap().node_path()
+        );
+        assert!(!dock_editor_at(
+            &mut dock,
+            Tab::GeneratedMediaEditor,
+            pos2(-100.0, -100.0)
+        ));
+        assert!(dock.find_tab(&Tab::GeneratedMediaEditor).is_none());
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn native_window_drop_obeys_ctrl_and_cancellation() {
+        let ctx = egui::Context::default();
+        let mut app = BananaApp::new(ctx.clone());
+        let mut dock = drawn();
+        apply(&mut dock, &mut app, DockRequest::Float(Tab::Explorer));
+        let target_path = dock.find_tab(&Tab::Preview).unwrap();
+        let target = dock[target_path.node_path()].rect().unwrap().center();
+        app.dock = Some(dock);
+        ctx.data_mut(|d| {
+            d.insert_temp(
+                Id::new("dock-main-inner"),
+                (
+                    Rect::from_min_size(pos2(100.0, 50.0), vec2(1400.0, 900.0)),
+                    2.0_f32,
+                ),
+            )
+        });
+        let position = Some(((target.x + 100.0) as i32 * 2, (target.y + 50.0) as i32 * 2));
+        let event = |ctrl, finished, position| bv_platform::WindowMove {
+            id: Tab::Explorer as usize,
+            position,
+            ctrl,
+            finished,
+        };
+        app.settings.prefs.floating_dock = false;
+        follow_native_move(&ctx, &mut app, event(false, false, position));
+        assert!(
+            ctx.data(|d| d.get_temp::<Pos2>(Id::new("dock-editor-drag")))
+                .is_none()
+        );
+        follow_native_move(&ctx, &mut app, event(true, false, position));
+        assert!(
+            ctx.data(|d| d.get_temp::<Pos2>(Id::new("dock-editor-drag")))
+                .is_some()
+        );
+        follow_native_move(&ctx, &mut app, event(true, true, None));
+        assert!(
+            app.dock
+                .as_ref()
+                .unwrap()
+                .find_tab(&Tab::Explorer)
+                .is_none()
+        );
+        assert!(
+            ctx.data(|d| d.get_temp::<Pos2>(Id::new("dock-editor-drag")))
+                .is_none()
+        );
+        follow_native_move(&ctx, &mut app, event(true, true, position));
+        assert!(
+            app.dock
+                .as_ref()
+                .unwrap()
+                .find_tab(&Tab::Explorer)
+                .is_some()
+        );
+        assert!(!app.floating_panels.contains(&Tab::Explorer));
+
+        let mut dock = app.dock.take().unwrap();
+        apply(&mut dock, &mut app, DockRequest::Float(Tab::Explorer));
+        app.dock = Some(dock);
+        app.settings.prefs.floating_dock = true;
+        follow_native_move(&ctx, &mut app, event(true, true, position));
+        assert!(
+            app.dock
+                .as_ref()
+                .unwrap()
+                .find_tab(&Tab::Explorer)
+                .is_none()
+        );
+        follow_native_move(&ctx, &mut app, event(false, true, position));
+        assert!(
+            app.dock
+                .as_ref()
+                .unwrap()
+                .find_tab(&Tab::Explorer)
+                .is_some()
+        );
+    }
+
+    #[test]
+    fn editor_tabs_do_not_survive_layout_reload() {
+        let mut dock = default_layout();
+        open_tab(&mut dock, Tab::FxEditor);
+        open_tab(&mut dock, Tab::GeneratedMediaEditor);
+        open_tab(&mut dock, Tab::TrackMotion);
+        let value = serde_json::to_value(&dock).unwrap();
+        let restored = crate::layouts::dock_from_value(&value).unwrap();
+        assert!(restored.find_tab(&Tab::Timeline).is_some());
+        assert!(restored.find_tab(&Tab::Explorer).is_some());
+        assert!(!restored.iter_all_tabs().any(|(_, tab)| tab.is_editor()));
+    }
+
+    #[test]
+    fn editor_windows_dock_and_float_without_losing_state() {
+        use egui_kittest::kittest::Queryable;
+
+        for tab in [
+            Tab::FxEditor,
+            Tab::GeneratedMediaEditor,
+            Tab::TrackMotion,
+            Tab::MotionTracking,
+        ] {
+            let mut app = BananaApp::new(egui::Context::default());
+            app.welcome_for_review("closed");
+            app.load_demo();
+            match tab {
+                Tab::FxEditor => app.open_clip_window("pancrop"),
+                Tab::GeneratedMediaEditor => app.generated_media_for_review(),
+                Tab::TrackMotion => app.track_motion_for_review(),
+                Tab::MotionTracking => app.open_motion_tracking(None),
+                _ => unreachable!(),
+            }
+            let mut h = Harness::builder()
+                .with_size(vec2(1600.0, 960.0))
+                .build_ui_state(|ui, app: &mut BananaApp| app.frame(ui), app);
+            h.run_steps(4);
+            h.get_by_label("Dock").click();
+            h.run_steps(4);
+            assert!(h.state().is_tab_open(tab), "{tab:?}");
+            match tab {
+                Tab::FxEditor => assert!(h.state().clip_windows.has_fx()),
+                Tab::GeneratedMediaEditor => assert!(h.state().generated_media.is_some()),
+                Tab::TrackMotion => assert!(h.state().track_motion.is_some()),
+                Tab::MotionTracking => assert!(h.state().motion.open),
+                _ => unreachable!(),
+            }
+            h.state_mut().dock_request = Some(DockRequest::Float(tab));
+            h.run_steps(4);
+            assert!(!h.state().is_tab_open(tab), "{tab:?}");
+            assert!(h.query_by_label("Dock").is_some(), "{tab:?}");
+        }
     }
 
     fn tabs(dock: &DockState<Tab>) -> Vec<Tab> {

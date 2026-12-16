@@ -183,6 +183,10 @@ unsafe extern "C" fn fetch_suite(
         (n, 1) if n == kOfxInteractSuite => {
             ptr((&crate::interact::INTERACT_SUITE as *const OfxInteractSuiteV1).cast())
         }
+        #[cfg(windows)]
+        (n, 1) if n == c"OfxHWndInteractSuite" => {
+            ptr((&crate::hwnd_interact::SUITE as *const crate::hwnd_interact::Suite).cast())
+        }
         (n, 1) if n == kOfxDrawSuite => {
             ptr((&crate::interact::DRAW_SUITE as *const bv_ofx_sys::OfxDrawSuiteV1).cast())
         }
