@@ -7955,6 +7955,10 @@ pub(super) const ENTRIES: &[(&str, &str)] = &[
         "Mends a damaged frame (a flash, a drop-out) from those around it.",
         "Conserta um quadro danificado (um clarão, uma falha) com os vizinhos.",
     ),
+    (
+        "Menu changed. Please select the command again.",
+        "O menu mudou. Selecione o comando novamente.",
+    ),
     ("Mesh", "Malha"),
     ("Mesh Behavior", "Comportamento da malha"),
     ("Mesh point refers to", "O ponto da malha se refere a"),

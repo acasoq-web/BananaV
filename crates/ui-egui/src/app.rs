@@ -21,7 +21,7 @@ use crate::tabs::master::MeterState;
 use crate::tabs::preview::PreviewState;
 use crate::tabs::trimmer::TrimmerState;
 use crate::timeline::TimelineView;
-use crate::{menus, theme};
+use crate::{menus, native_menu, theme};
 
 pub(crate) mod actions;
 pub(crate) mod agents;
@@ -3171,21 +3171,36 @@ impl BananaApp {
             return;
         };
         let mut choice = None;
-        egui::Modal::new(egui::Id::new("fechar")).show(ctx, |ui| {
-            ui.heading(tr("Save changes?"));
-            ui.label(tr("The project has unsaved changes."));
-            ui.horizontal(|ui| {
-                if ui.button(tr("Save")).clicked() {
-                    choice = Some(0);
-                }
-                if ui.button(tr("Discard")).clicked() {
-                    choice = Some(1);
-                }
-                if ui.button(tr("Cancel")).clicked() {
-                    choice = Some(2);
-                }
+        if native_menu::dialogs(self) {
+            use bv_platform::Answer;
+            choice = bv_platform::ask_yes_no_cancel(
+                &crate::floating::main_title(),
+                tr("Save changes?"),
+                tr("The project has unsaved changes."),
+            )
+            .map(|a| match a {
+                Answer::Yes => 0,
+                Answer::No => 1,
+                Answer::Cancel => 2,
             });
-        });
+        }
+        if choice.is_none() {
+            egui::Modal::new(egui::Id::new("fechar")).show(ctx, |ui| {
+                ui.heading(tr("Save changes?"));
+                ui.label(tr("The project has unsaved changes."));
+                ui.horizontal(|ui| {
+                    if ui.button(tr("Save")).clicked() {
+                        choice = Some(0);
+                    }
+                    if ui.button(tr("Discard")).clicked() {
+                        choice = Some(1);
+                    }
+                    if ui.button(tr("Cancel")).clicked() {
+                        choice = Some(2);
+                    }
+                });
+            });
+        }
         match choice {
             Some(0) => {
                 self.confirm = None;
@@ -4828,11 +4843,23 @@ impl BananaApp {
         self.apply_look(&ctx);
         self.update_stats(&ctx);
 
-        // The title bar, with the menus, as VEGAS 23's.
-        egui::Panel::top("menu")
-            .exact_size(crate::title_bar::HEIGHT)
-            .frame(egui::Frame::new().fill(theme::panel_dark()))
-            .show(ui, |ui| crate::title_bar::ui(ui, self));
+        // The title bar, with the menus, as VEGAS 23's; or, with the
+        // system's title bar back, the menus alone.
+        crate::title_bar::apply_frame(&ctx, self);
+        native_menu::update(ui, self);
+        if crate::title_bar::unified(self) {
+            egui::Panel::top("menu")
+                .exact_size(crate::title_bar::HEIGHT)
+                .frame(egui::Frame::new().fill(theme::panel_dark()))
+                .show(ui, |ui| crate::title_bar::ui(ui, self));
+        } else {
+            if !native_menu::active(self) {
+                egui::Panel::top("menu")
+                    .exact_size(crate::title_bar::MENU_HEIGHT)
+                    .frame(egui::Frame::new().fill(theme::panel_dark()))
+                    .show(ui, |ui| crate::title_bar::menu_only(ui, self));
+            }
+        }
         if self.show_toolbar {
             egui::Panel::top("toolbar")
                 .frame(
@@ -5041,8 +5068,11 @@ impl BananaApp {
         if !std::mem::take(&mut self.source_watched) {
             self.engine.close_source_view();
         }
-        // Over everything: the window's edges size it.
-        crate::title_bar::resize_edges(ui, window);
+        // Over everything: the window's edges size it (the system does it
+        // when its frame is on).
+        if crate::title_bar::unified(self) {
+            crate::title_bar::resize_edges(ui, window);
+        }
     }
 
     /// The window's title ("Untitled* — BananaV 0.4.0"), which the title bar

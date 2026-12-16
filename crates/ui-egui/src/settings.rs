@@ -930,7 +930,15 @@ pub struct Prefs {
     pub right_button_selection: bool,
     /// Editing: "Move timeline cursor when clicking on an event".
     pub click_moves_cursor: bool,
+    /// Options › Internal…: "Enable unified title/menubar" — BananaV's own
+    /// title bar with the menus in it; off, the system's title bar with the
+    /// menu bar below it.
+    pub unified_title_bar: bool,
 
+    /// Options › Internal…: "Use native menus and dialogs (Windows)" — with
+    /// the system's title bar, the menus are the system's own, and "Save
+    /// changes?" is the system's message box. A prototype.
+    pub native_windows_ui: bool,
     /// External Control & Automation: "Smooth and thin automation data
     /// after recording or drawing", "Set controls to default values when
     /// automation is turned off".
@@ -1166,6 +1174,8 @@ impl Default for Prefs {
             ripple_colors: true,
             right_button_selection: false,
             click_moves_cursor: true,
+            unified_title_bar: true,
+            native_windows_ui: false,
             thin_automation: true,
             automation_off_defaults: true,
             envelope_painting: true,

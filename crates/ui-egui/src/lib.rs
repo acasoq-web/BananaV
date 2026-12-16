@@ -70,6 +70,7 @@ mod mods;
 mod more_dialogs;
 mod motion_tracking;
 mod multicam;
+mod native_menu;
 mod nested_timelines;
 mod nested_ui;
 mod nonrealtime_ui;
@@ -242,8 +243,9 @@ pub fn run() -> eframe::Result {
             .with_title_shown(false)
     } else {
         // The title bar is BananaV's, with the menus in it, as VEGAS 23's
-        // (`title_bar.rs`).
-        viewport.with_decorations(false)
+        // (`title_bar.rs`), unless Options › Internal… says the system's
+        // is wanted (it can change while the program runs).
+        viewport.with_decorations(!settings::UiSettings::load().prefs.unified_title_bar)
     };
     if let Some(icon) = window_icon() {
         viewport = viewport.with_icon(icon);
