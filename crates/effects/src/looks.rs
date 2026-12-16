@@ -770,7 +770,7 @@ pub(crate) const TV_SIMULATOR: &[Spec] = &[
         c"Detail zoom",
         0.0,
         0.0,
-        1.0,
+        4.0,
         c"How large the screen's stripes and lines are.",
     ),
     Spec::Number(
