@@ -1501,6 +1501,12 @@ impl TimelineView {
         (self.view_start, self.lanes_width)
     }
 
+    /// The track list's left edge (tests).
+    #[cfg(test)]
+    pub(crate) fn header_left_for_test(&self) -> f32 {
+        self.last_rect.left()
+    }
+
     /// The lanes' left edge and the headers' width the layout gives (tests).
     #[cfg(test)]
     pub(crate) fn layout_for_test(&self, rect: Rect, project: &Project) -> (f32, f32) {
@@ -1670,6 +1676,16 @@ impl BananaApp {
         let y = bottom + 12.0;
         (y < l.lanes.bottom() - 2.0)
             .then(|| pos2(view.x_of(&l, Tick::from_seconds_f64(seconds)), y))
+    }
+
+    /// The point on the line between track `index - 1` and `index` (above
+    /// the first for 0), `seconds` along, for screen tests.
+    pub fn track_gap_spot_for_review(&self, index: usize, seconds: f64) -> Option<Pos2> {
+        let view = &self.timeline;
+        let l = view.layout(view.last_rect, self.project());
+        let id = self.project().tracks.get(index)?.id;
+        let y = l.row_of(id)?.top;
+        Some(pos2(view.x_of(&l, Tick::from_seconds_f64(seconds)), y))
     }
 
     /// Where `seconds` is on the ruler (the timeline as last drawn), for
