@@ -3571,7 +3571,7 @@ impl Tv {
         ] = v.map(unit);
         let (wf, hf) = (w as f64, h.max(1) as f64);
         let secs = time / 30.0;
-        let zoom = 1.0 + 3.0 * (detail / 3);
+        let zoom = 1.0 + 3.0 * (detail / 3.0);
         let seed = seed_of(time);
         let mut rng = crate::r250::R250::new(seed);
         let mut u = || f64::from(rng.next() & 0xffff) / 65536.0;
