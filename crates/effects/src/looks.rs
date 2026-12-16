@@ -3707,7 +3707,7 @@ fn tv_simulator(s: &Vals, g: &Grid, src: &Buf, time: f64) -> Buf {
         let sx = fx as f32 - tv.shifts[row as usize];
         let x0 = sx.floor();
         let t = sx - x0;
-        let read = |k: f32| src.inside(left + k as c_int, up);
+        let read = |k: f32| src.inside(left + (k as c_int).rem_euclid(w as c_int), up);
         let (a, b) = (read(x0), read(x0 + 1.0));
         let c: [f32; 4] = std::array::from_fn(|k| a[k] + (b[k] - a[k]) * t);
         tv.pixel(c, fx as u32, row)
@@ -5051,6 +5051,49 @@ mod tests {
             // The same time, the same picture.
             assert!(process(kind, &s, &g, &src, 1.0).data == b.data, "{kind:?}");
         }
+    }
+
+    #[test]
+    fn tv_simulator_tiles_torn_rows_at_the_edges() {
+        let g = grid();
+        let mut src = flat([0.0, 0.0, 0.0, 1.0]);
+        for y in 0..18 {
+            for x in 0..32 {
+                src.data[y * 32 + x] = [x as f32 / 31.0, 0.0, 0.0, 1.0];
+            }
+        }
+        let s = vals(
+            Kind::TvSimulator,
+            &[
+                ("apertureGrill", &[0.0]),
+                ("interlacing", &[0.0]),
+                ("lineSync", &[0.0]),
+                ("scanPhasing", &[0.0]),
+                ("phosphorescence", &[0.0]),
+                ("static", &[0.0]),
+            ],
+        );
+        let tv = Tv::new(tv_numbers(&s), 32, 18, 1.0, 0.0);
+        let (row, shift) = tv
+            .shifts
+            .iter()
+            .enumerate()
+            .find(|(_, shift)| **shift != 0.0)
+            .map(|(row, shift)| (row, *shift))
+            .expect("line sync should tear at least one row");
+        let x = if shift > 0.0 { 0 } else { 31 };
+        let sx = x as f32 - shift;
+        let x0 = sx.floor();
+        let t = sx - x0;
+        let wrap = |column: f32| (column as c_int).rem_euclid(32) as usize;
+        let a = src.data[row * 32 + wrap(x0)][0];
+        let b = src.data[row * 32 + wrap(x0 + 1.0)][0];
+        let expected = a + (b - a) * t;
+
+        let out = process(Kind::TvSimulator, &s, &g, &src, 0.0);
+        let actual = out.at(x, 17 - row as c_int);
+        assert!((actual[0] - expected).abs() < 1e-6, "{actual:?} {expected}");
+        assert_eq!(actual[3], 1.0);
     }
 
     /// Glint: a light streaked along its lines, through the mask on
