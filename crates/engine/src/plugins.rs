@@ -1128,6 +1128,29 @@ pub(crate) mod tests {
         p.add_media(info)
     }
 
+    #[test]
+    fn generated_media_with_none_alpha_keeps_generator_transparency() {
+        register_own();
+        let settings = ProjectSettings {
+            width: 16,
+            height: 16,
+            ..ProjectSettings::default()
+        };
+        let generator = Generator::Plugin(Box::new(test_fx("org.bananav.SolidColor")));
+        let mut info = MediaInfo::generated(generator, &settings);
+        let default = bv_media::open_video(&info)
+            .expect("open generator")
+            .frame_at(Tick::ZERO)
+            .expect("render generator");
+        assert!(default.data.iter().any(|pixel| pixel[3] < 1.0));
+        info.video.as_mut().expect("video").reading.alpha = bv_timeline::AlphaChannel::None;
+        let imported = bv_media::open_video(&info)
+            .expect("open generator")
+            .frame_at(Tick::ZERO)
+            .expect("render generator");
+        assert_eq!(imported.data, default.data);
+    }
+
     /// The graphics card, when the computer has one.
     pub(super) fn card(accel: &std::sync::Arc<Accel>) -> bool {
         accel.set(GpuChoice::Auto);
