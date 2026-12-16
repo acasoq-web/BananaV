@@ -586,18 +586,23 @@ impl Instance {
     /// Renders one frame with `inputs` connected and `values` set for it,
     /// as one action: another thread rendering the same instance waits.
     /// The inputs stay connected (their clips show as connected) but their
-    /// pictures are let go of. A plug-in that renders only with CUDA gets
-    /// them sent to CUDA's first device, and its picture back.
+    /// pictures are let go of. A plug-in that supports CUDA uses the first
+    /// CUDA device when available; if that render fails, it falls back to
+    /// the processor unless the plug-in requires CUDA.
     pub fn render_with(
         &self,
         inputs: &[(&str, Arc<dyn ClipSource>)],
         values: &[(String, Animation)],
         req: &RenderRequest,
     ) -> Result<ImageRgbaF32, Error> {
-        if self.needs_cuda()
+        if self.renders_with_cuda()
             && let Some(device) = bv_cuda::devices().first()
         {
-            return self.render_through_card(inputs, values, req, device);
+            match self.render_through_card(inputs, values, req, device) {
+                Ok(img) => return Ok(img),
+                Err(e) if self.needs_cuda() => return Err(e),
+                Err(_) => {}
+            }
         }
         match self.render_inputs(inputs, values, req, None)? {
             Drawn::Host(img) => Ok(img),
