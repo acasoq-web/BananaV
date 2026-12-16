@@ -1655,14 +1655,21 @@ impl FxWindow {
                     avail - footer
                 };
                 let mut fx = *fx;
+                let parent_title = self.target.title(app.project());
                 let rows = egui::ScrollArea::vertical()
                     .id_salt("fx-parametros")
                     .max_height(room.max(MIN_SETTINGS))
                     .auto_shrink([false, true])
                     .show(ui, |ui| {
-                        if let Some(changed) =
-                            crate::ofx::params(ui, &mut app.ofx, key.clone(), &fx, &place, columns)
-                        {
+                        if let Some(changed) = crate::ofx::params(
+                            ui,
+                            &mut app.ofx,
+                            key.clone(),
+                            &fx,
+                            &place,
+                            columns,
+                            &parent_title,
+                        ) {
                             fx = changed;
                         }
                     });

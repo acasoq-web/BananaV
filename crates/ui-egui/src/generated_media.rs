@@ -290,6 +290,7 @@ impl GeneratedMediaWindow {
         };
         let mut open = true;
         let mut chosen: Option<Generator> = None;
+        let mut native_edit = false;
         let mut size: Option<(u32, u32)> = None;
         let mut length: Option<Tick> = None;
         let mut save = false;
@@ -465,9 +466,11 @@ impl GeneratedMediaWindow {
                                 &now,
                                 &place,
                                 columns,
+                                title,
                             ) {
                                 now = new;
                             }
+                            native_edit = app.ofx.take_native_edit(&key);
                             let tray = app.ofx.keyframes_height(&key, &now);
                             if tray > 0.0 {
                                 // The bar between them sets its height.
@@ -540,7 +543,11 @@ impl GeneratedMediaWindow {
             app.modify(|p| set_generator(p, media, g));
         }
         if let Some(g) = chosen.filter(|g| *g != generator) {
-            app.modify_merged(field("generator"), |p| set_generator(p, media, g));
+            if native_edit {
+                app.modify(|p| set_generator(p, media, g));
+            } else {
+                app.modify_merged(field("generator"), |p| set_generator(p, media, g));
+            }
         }
         if let Some((w, h)) = size {
             app.modify_merged(field("size"), |p| {

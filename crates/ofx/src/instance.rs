@@ -859,6 +859,40 @@ impl Instance {
         self.overlay_entry().is_some()
     }
 
+    #[cfg(windows)]
+    pub(crate) fn hwnd_entry(&self) -> Option<bv_ofx_sys::OfxPluginEntryPoint> {
+        let name = c"OfxImageEffectPluginPropHWndInteractV1";
+        let ptr = [&self.effect.props, &self.plugin.descriptor().props]
+            .into_iter()
+            .filter_map(|s| s.ptr(name, 0))
+            .find(|p| !p.is_null())?;
+        // SAFETY: this property is specified to hold an OFX entry point.
+        Some(unsafe {
+            std::mem::transmute::<*mut std::ffi::c_void, bv_ofx_sys::OfxPluginEntryPoint>(ptr)
+        })
+    }
+
+    /// Whether this effect offers a native Windows panel.
+    #[cfg(windows)]
+    pub fn has_hwnd_panel(&self) -> bool {
+        self.hwnd_entry().is_some()
+    }
+
+    /// Collect changes made directly by a plug-in's native editor.
+    #[cfg(windows)]
+    pub fn native_panel_changes(&self, time: f64) -> Vec<String> {
+        let busy = lock(&self.busy);
+        self.pen_answer(busy, true, time).changed
+    }
+
+    #[cfg(windows)]
+    pub(crate) fn set_native_panel_time(&self, time: f64) {
+        self.effect.params.set_time(time);
+        self.run()
+            .timeline_time
+            .store(time.to_bits(), Ordering::Relaxed);
+    }
+
     /// The overlay, made the first time (under the busy lock).
     fn interact(&self) -> Option<&Interact> {
         self.interact

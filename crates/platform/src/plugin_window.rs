@@ -333,11 +333,14 @@ mod imp {
     #[link(name = "user32")]
     unsafe extern "system" {
         fn IsWindow(hwnd: Hwnd) -> i32;
+        fn SetWindowRgn(hwnd: Hwnd, region: isize, redraw: i32) -> i32;
     }
 
     #[link(name = "gdi32")]
     unsafe extern "system" {
         fn CreateSolidBrush(color: u32) -> isize;
+        fn CreateRectRgn(left: i32, top: i32, right: i32, bottom: i32) -> isize;
+        fn DeleteObject(object: isize) -> i32;
     }
 
     const WS_CHILD: u32 = 0x4000_0000;
@@ -429,6 +432,22 @@ mod imp {
         pub fn set_visible(&self, on: bool) {
             // SAFETY: the window's own handle.
             unsafe { ShowWindow(self.hwnd, if on { SW_SHOWNOACTIVATE } else { SW_HIDE }) };
+        }
+
+        /// Clips the child and its descendants to a rectangle in client pixels.
+        pub fn set_clip(&self, rect: [i32; 4]) -> bool {
+            unsafe {
+                let region = CreateRectRgn(rect[0], rect[1], rect[2], rect[3]);
+                if region == 0 {
+                    return false;
+                }
+                if SetWindowRgn(self.hwnd, region, 1) != 0 {
+                    true
+                } else {
+                    DeleteObject(region);
+                    false
+                }
+            }
         }
 
         /// It is still there (its parent was not closed under it).

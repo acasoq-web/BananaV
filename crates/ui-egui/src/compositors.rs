@@ -116,7 +116,7 @@ impl BananaApp {
         let place =
             crate::ofx::place_of(crate::fx_window::FxTarget::Track(w.track), p, self.cursor);
         let mut open = true;
-        crate::floating::Window::new(title)
+        crate::floating::Window::new(title.clone())
             .id(egui::Id::new(("compositor", w.track.0, w.parent)))
             .open(&mut open)
             .resizable(false)
@@ -127,7 +127,9 @@ impl BananaApp {
                     index: 0,
                     id: fx.id.clone(),
                 };
-                if let Some(new) = crate::ofx::params(ui, &mut self.ofx, key, &fx, &place, 1) {
+                if let Some(new) =
+                    crate::ofx::params(ui, &mut self.ofx, key, &fx, &place, 1, &title)
+                {
                     let id = egui::Id::new(("compositor-params", w.track.0, w.parent));
                     self.modify_merged(id, |p| {
                         if let Some(t) = p.track_by_id_mut(w.track) {
