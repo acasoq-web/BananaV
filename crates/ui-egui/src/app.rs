@@ -645,17 +645,33 @@ pub(crate) struct OsDrag {
     pub dropped: bool,
 }
 
-/// The new tracks media let go below the tracks lands on, each made by
-/// the first media that needs it.
+/// The new tracks media let go below the tracks (or between two, or above
+/// the first) lands on, each made by the first media that needs it.
 #[derive(Clone, Copy, Debug, Default)]
 pub(crate) struct DropTracks {
     video: Option<TrackId>,
     audio: Option<TrackId>,
+    /// Where the first new track goes (`None`: at the bottom).
+    at: Option<usize>,
 }
 
 impl DropTracks {
-    /// The new track of `kind`, made at the bottom when there is none yet
-    /// (a video one above the new audio one).
+    /// New tracks from position `at` (0 = the top) on; `None`: the bottom.
+    pub(crate) fn at(at: Option<usize>) -> DropTracks {
+        DropTracks {
+            at,
+            ..Default::default()
+        }
+    }
+
+    /// A fresh set of new tracks that starts `shift` places further down.
+    pub(crate) fn shifted(&self, shift: usize) -> DropTracks {
+        DropTracks::at(self.at.map(|a| a + shift))
+    }
+
+    /// The new track of `kind`, made where the drop is (the bottom when it
+    /// was let go below the tracks) when there is none yet: a video one
+    /// above the new audio one.
     pub(crate) fn track(&mut self, p: &mut Project, kind: TrackKind) -> TrackId {
         let made = match kind {
             TrackKind::Video => self.video,
@@ -665,10 +681,12 @@ impl DropTracks {
             return t;
         }
         let t = p.add_track(kind);
+        let index_of = |other: Option<TrackId>| other.and_then(|o| p.track_index(o));
         let at = match kind {
-            TrackKind::Video => self.audio.and_then(|a| p.track_index(a)),
-            TrackKind::Audio => None,
-        };
+            TrackKind::Video => index_of(self.audio),
+            TrackKind::Audio => index_of(self.video).map(|v| v + 1),
+        }
+        .or(self.at);
         let _ = p.move_track_to(t, at.unwrap_or(p.tracks.len()));
         match kind {
             TrackKind::Video => self.video = Some(t),
@@ -2132,12 +2150,17 @@ impl BananaApp {
         self.selection.retain(|id| p.clip(*id).is_some());
     }
 
-    /// Media let go below the tracks: what `f` places with no track given
-    /// lands on new tracks at the bottom, a video one and an audio one
-    /// made by the first media that needs each and shared by the next
-    /// ones, as VEGAS's.
-    pub(crate) fn on_new_tracks<R>(&mut self, f: impl FnOnce(&mut Self) -> R) -> R {
-        self.drop_tracks = Some(DropTracks::default());
+    /// Media let go below the tracks, between two or above the first: what
+    /// `f` places with no track given lands on new tracks, a video one and
+    /// an audio one made by the first media that needs each and shared by
+    /// the next ones, as VEGAS's. They go at position `at` (0 = the top;
+    /// `None`: the bottom).
+    pub(crate) fn on_new_tracks_at<R>(
+        &mut self,
+        at: Option<usize>,
+        f: impl FnOnce(&mut Self) -> R,
+    ) -> R {
+        self.drop_tracks = Some(DropTracks::at(at));
         let r = f(self);
         self.drop_tracks = None;
         r
