@@ -3070,8 +3070,12 @@ fn start_drag(
                 })
             }
             // An empty spot, as VEGAS's: dragging draws the selection
-            // rectangle; with the right button, a time selection.
-            Hit::Track { .. } | Hit::Nothing if right => {
+            // rectangle; with the right button, a time selection. The
+            // setting "Use right mouse button to switch to the Selection
+            // Edit Tool" swaps the two buttons.
+            Hit::Track { .. } | Hit::Nothing
+                if right != app.settings.prefs.right_button_selection =>
+            {
                 let anchor = view.snap(app, project, t, &[Tick::ZERO], &[]);
                 Some(Drag::TimeSelect { anchor })
             }
@@ -8179,6 +8183,13 @@ mod edge_tests {
         let frame = project.min_clip_duration();
         assert!((r.start - s(11)).abs() <= frame, "{r:?}");
         assert!((r.end() - s(13)).abs() <= frame, "{r:?}");
+        // With the setting on, the buttons swap.
+        app.settings.prefs.right_button_selection = true;
+        start_drag(&mut view, &mut app, &l, &project, from, none, false);
+        assert!(matches!(view.drag, Some(Drag::TimeSelect { .. })));
+        view.drag = None;
+        start_drag(&mut view, &mut app, &l, &project, from, none, true);
+        assert!(matches!(view.drag, Some(Drag::Marquee { .. })));
     }
 
     #[test]
