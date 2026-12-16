@@ -376,5 +376,4 @@ mod tests {
         assert_eq!(DISPOSED.load(Ordering::Relaxed), 2);
         assert_eq!(DESTROYED.load(Ordering::Relaxed), 2);
     }
-
 }
