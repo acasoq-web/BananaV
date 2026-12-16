@@ -3558,7 +3558,7 @@ impl Tv {
     /// of pixels `par` wide, at `time` (frames, 30 a second: the effect
     /// is not told the rate).
     pub(crate) fn new(v: [f64; 8], w: usize, h: usize, par: f64, time: f64) -> Tv {
-        let unit = |v: f64| v.clamp(0.0, 1.0);
+        let unit = |v: f64| v.clamp(-2.0, 2.0);
         let [
             detail,
             grill,
