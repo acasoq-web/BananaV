@@ -169,8 +169,24 @@ fn capable(a: &wgpu::Adapter) -> bool {
 }
 
 /// The best capable adapter on a renderer, including a software adapter.
-fn fallback_adapter(instance: &wgpu::Instance, backend: wgpu::Backend) -> Option<wgpu::Adapter> {
-    let mut adapters: Vec<_> = pollster::block_on(instance.enumerate_adapters(backends()))
+/// Explicit renderer choices are checked independently of the startup
+/// interface, which may have disabled automatic video acceleration.
+fn fallback_adapter(backend: wgpu::Backend) -> Option<wgpu::Adapter> {
+    let renderer = match backend {
+        wgpu::Backend::Gl => wgpu::Backends::GL,
+        wgpu::Backend::Vulkan => wgpu::Backends::VULKAN,
+        _ => return None,
+    };
+    let backends = wgpu::Backends::from_env()
+        .filter(|b| !b.is_empty())
+        .map_or(renderer, |b| b & renderer);
+    if backends.is_empty() {
+        return None;
+    }
+    let mut desc = wgpu::InstanceDescriptor::new_without_display_handle();
+    desc.backends = backends;
+    let instance = wgpu::Instance::new(desc);
+    let mut adapters: Vec<_> = pollster::block_on(instance.enumerate_adapters(backends))
         .into_iter()
         .filter(|a| a.get_info().backend == backend && capable(a))
         .collect();
@@ -231,7 +247,7 @@ pub fn adapters() -> Vec<Adapter> {
         let mut adapters: Vec<_> = usable_adapters(&instance).iter().map(describe).collect();
         for (name, backend) in FALLBACK_RENDERERS {
             if !adapters.iter().any(|a| a.name == name)
-                && let Some(adapter) = fallback_adapter(&instance, backend)
+                && let Some(adapter) = fallback_adapter(backend)
             {
                 adapters.push(Adapter {
                     name: name.to_string(),
@@ -272,12 +288,12 @@ impl Gpu {
     /// Opens the card named `name` (as [`adapters`] lists it), or the best
     /// one.
     pub fn open(name: Option<&str>) -> Result<Arc<Gpu>, GpuError> {
-        let instance = instance();
         let adapter = if let Some((_, backend)) =
             name.and_then(|n| FALLBACK_RENDERERS.iter().find(|(label, _)| *label == n))
         {
-            fallback_adapter(&instance, *backend)
+            fallback_adapter(*backend)
         } else {
+            let instance = instance();
             let list = usable_adapters(&instance);
             match name {
                 Some(n) => list.into_iter().find(|a| describe(a).name == n),
