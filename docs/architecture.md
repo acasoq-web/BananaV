@@ -712,15 +712,17 @@ Other keys are the program's (the keyboard map, Global), as VEGAS's.
 
 ### The graphics card's start
 
-The graphics card is usable as soon as it opens (`accel.rs`): frames draw
-on it while `Gpu::warm_up` compiles the kernels on a few threads of low
-priority, each frame waiting only for the kernels it uses (`Kernels::
-pipeline`: a cell each, the compiler outside the map's lock). The window
-paints while playing when the project's next frame is due
-(`until_next_picture`, 60 times a second at least), not as often as the
-screen allows; the preview's thread wakes it only for a frame already
-late. What the Explorer's tree shows of the disks is read on a thread of
-its own (`TreeRoots`): no frame touches a disk.
+The graphics card is usable as soon as it opens (`accel.rs`): if its
+preferred graphics interface cannot open, `bv-gpu` tries the same card
+through the next available interface (Vulkan, then OpenGL) before the
+processor takes over. Frames draw on it while `Gpu::warm_up` compiles the
+kernels on a few threads of low priority, each frame waiting only for the
+kernels it uses (`Kernels::pipeline`: a cell each, the compiler outside the
+map's lock). The window paints while playing when the project's next frame
+is due (`until_next_picture`, 60 times a second at least), not as often as
+the screen allows; the preview's thread wakes it only for a frame already
+late. What the Explorer's tree shows of the disks is read on a thread of its
+own (`TreeRoots`): no frame touches a disk.
 
 ### Pan/Crop
 
