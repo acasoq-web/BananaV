@@ -33,6 +33,8 @@ pub struct PluginWindow {
 pub struct EmbeddedWindow {
     #[cfg(windows)]
     hwnd: isize,
+    #[cfg(target_os = "linux")]
+    window: std::ffi::c_ulong,
     #[cfg(target_os = "macos")]
     view: objc2::rc::Retained<objc2_app_kit::NSView>,
 }
@@ -43,6 +45,8 @@ pub struct EmbeddedWindow {
 pub struct EmbeddedSizer {
     #[cfg(windows)]
     hwnd: isize,
+    #[cfg(target_os = "linux")]
+    window: std::ffi::c_ulong,
     /// The view's address (used on the main thread while it lives).
     #[cfg(target_os = "macos")]
     view: usize,
@@ -471,12 +475,12 @@ mod imp {
     }
 }
 
-#[cfg(not(any(windows, target_os = "macos")))]
+#[cfg(not(any(windows, target_os = "linux", target_os = "macos")))]
 impl EmbeddedSizer {
     pub fn set_size(&self, _w: i32, _h: i32) {}
 }
 
-#[cfg(not(any(windows, target_os = "macos")))]
+#[cfg(not(any(windows, target_os = "linux", target_os = "macos")))]
 impl EmbeddedWindow {
     pub fn sizer(&self) -> EmbeddedSizer {
         EmbeddedSizer {}
@@ -501,7 +505,7 @@ impl EmbeddedWindow {
 
 /// Whether plug-ins' editors live inside BananaV's own windows on this
 /// system (VEGAS's way); elsewhere they open in windows of their own.
-pub const EMBEDDED_EDITORS: bool = cfg!(any(windows, target_os = "macos"));
+pub const EMBEDDED_EDITORS: bool = cfg!(any(windows, target_os = "linux", target_os = "macos"));
 
 /// Whether plug-ins measure their editors in points (macOS: Cocoa's
 /// measure, the Retina display's two pixels a point) rather than pixels:
@@ -550,6 +554,50 @@ impl PluginWindow {
 impl Drop for PluginWindow {
     fn drop(&mut self) {
         crate::x11::close_plugin_window(self.window);
+    }
+}
+
+#[cfg(target_os = "linux")]
+impl EmbeddedWindow {
+    pub fn open(parent: isize, x: i32, y: i32, w: i32, h: i32) -> Option<Self> {
+        crate::x11::open_embedded_window(parent as std::ffi::c_ulong, x, y, w, h)
+            .map(|window| EmbeddedWindow { window })
+    }
+
+    pub fn handle(&self) -> *mut std::ffi::c_void {
+        self.window as usize as *mut std::ffi::c_void
+    }
+
+    pub fn place(&self, x: i32, y: i32, w: i32, h: i32) {
+        crate::x11::place_embedded_window(self.window, x, y, w, h);
+    }
+
+    pub fn set_visible(&self, on: bool) {
+        crate::x11::show_embedded_window(self.window, on);
+    }
+
+    pub fn alive(&self) -> bool {
+        crate::x11::embedded_window_alive(self.window)
+    }
+
+    pub fn sizer(&self) -> EmbeddedSizer {
+        EmbeddedSizer {
+            window: self.window,
+        }
+    }
+}
+
+#[cfg(target_os = "linux")]
+impl Drop for EmbeddedWindow {
+    fn drop(&mut self) {
+        crate::x11::close_embedded_window(self.window);
+    }
+}
+
+#[cfg(target_os = "linux")]
+impl EmbeddedSizer {
+    pub fn set_size(&self, w: i32, h: i32) {
+        crate::x11::resize_embedded_window(self.window, w, h);
     }
 }
 
@@ -845,5 +893,17 @@ mod tests {
         assert_eq!(w.take_resized(), Some((330, 130)));
         assert_eq!(w.take_resized(), None);
         drop(w);
+    }
+}
+
+#[cfg(all(test, target_os = "linux"))]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn editors_are_embedded_on_linux() {
+        const { assert!(EMBEDDED_EDITORS) };
+        // No parent window (0): no child is made.
+        assert!(EmbeddedWindow::open(0, 0, 0, 400, 300).is_none());
     }
 }

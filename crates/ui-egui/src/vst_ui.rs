@@ -199,7 +199,27 @@ struct Embedded {
     asked: Arc<Mutex<Option<(i32, i32)>>>,
     size: (i32, i32),
     placed: Option<[i32; 4]>,
-    shown: bool,
+    shown: Shown,
+}
+
+/// Whether an embedded editor's child window is shown now. It starts hidden:
+/// on Linux the child window is made unmapped, so its first frame must map it.
+struct Shown(bool);
+
+impl Shown {
+    fn new() -> Shown {
+        Shown(false)
+    }
+
+    /// The new state when it changes, keeping it.
+    fn change(&mut self, visible: bool) -> Option<bool> {
+        if self.0 == visible {
+            None
+        } else {
+            self.0 = visible;
+            Some(visible)
+        }
+    }
 }
 
 /// A new effect of plug-in `p`.
@@ -756,7 +776,7 @@ impl Page {
             asked,
             size,
             placed: None,
-            shown: true,
+            shown: Shown::new(),
         });
         true
     }
@@ -836,9 +856,8 @@ impl Page {
             emb.placed = Some(place);
         }
         let show = !egui::Popup::is_any_open(ui.ctx()) && !crate::floating::modal(ui.ctx());
-        if show != emb.shown {
-            emb.window.set_visible(show);
-            emb.shown = show;
+        if let Some(on) = emb.shown.change(show) {
+            emb.window.set_visible(on);
         }
         room
     }
@@ -1451,5 +1470,21 @@ pub(crate) fn page(
     }
     if ended {
         page.read_state(v);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::Shown;
+
+    /// An embedded editor's child window starts unmapped: its first visible
+    /// frame must call `set_visible(true)`, and only a change must call it.
+    #[test]
+    fn a_new_embedded_editor_maps_on_its_first_visible_frame() {
+        let mut shown = Shown::new();
+        assert_eq!(shown.change(true), Some(true));
+        assert_eq!(shown.change(true), None);
+        assert_eq!(shown.change(false), Some(false));
+        assert_eq!(shown.change(true), Some(true));
     }
 }

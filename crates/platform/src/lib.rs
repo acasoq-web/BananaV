@@ -382,15 +382,29 @@ fn find_window(title: &str) -> Option<isize> {
     imp::find_window(title)
 }
 
+/// Linux: lets go of a GLX context that something else (a plug-in's editor)
+/// left current on this thread. wgpu's OpenGL backend draws through EGL,
+/// and libglvnd refuses to make an EGL context current on a thread whose
+/// current context came from GLX (`EGL_BAD_ACCESS`). Returns whether a GLX
+/// context was released; false elsewhere, or when none was current.
+pub fn release_glx_context() -> bool {
+    #[cfg(target_os = "linux")]
+    return imp::release_glx_context();
+    #[cfg(not(target_os = "linux"))]
+    false
+}
+
 /// This process's window titled `title`, as the system's handle (its HWND
-/// on Windows, its `NSWindow` on macOS — on the main thread —; none on
-/// Linux, where windows have no such handle to give).
+/// on Windows, its `NSWindow` on macOS — on the main thread —, its X11
+/// window id on Linux; none elsewhere).
 pub fn window_handle(title: &str) -> Option<isize> {
     #[cfg(windows)]
     return find_window(title);
+    #[cfg(target_os = "linux")]
+    return imp::find_window(title).map(|w| w as isize);
     #[cfg(target_os = "macos")]
     return imp::find_window(title);
-    #[cfg(not(any(windows, target_os = "macos")))]
+    #[cfg(not(any(windows, target_os = "macos", target_os = "linux")))]
     {
         let _ = title;
         None
@@ -1149,8 +1163,8 @@ mod imp {
     use std::path::{Path, PathBuf};
 
     pub use super::x11::{
-        app_is_active, capture_mouse, cursor, displays, key_char, main_button_down, numpad_down,
-        release_mouse, screen_color, set_owner,
+        app_is_active, capture_mouse, cursor, displays, find_window, key_char, main_button_down,
+        numpad_down, release_glx_context, release_mouse, screen_color, set_owner,
     };
 
     /// X has no window that refuses input: the program covers them.

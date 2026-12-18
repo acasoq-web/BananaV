@@ -5202,6 +5202,12 @@ impl eframe::App for BananaApp {
     fn ui(&mut self, ui: &mut egui::Ui, _frame: &mut eframe::Frame) {
         let start = std::time::Instant::now();
         self.frame(ui);
+        // A plug-in editor (VST 3 or VST 2) may have left its own GLX context
+        // current on this thread. wgpu's OpenGL backend draws through EGL,
+        // which cannot bind its context over a GLX one: let it go before
+        // eframe renders this frame.
+        #[cfg(target_os = "linux")]
+        bv_platform::release_glx_context();
         frame_trace(ui.ctx(), start, self.preview.shown.map(|k| k.1));
     }
 

@@ -9,8 +9,9 @@
 //! one thread at a time.
 
 use std::collections::HashMap;
-use std::ffi::{CStr, CString, c_char, c_int, c_uint, c_ulong};
+use std::ffi::{CStr, CString, c_char, c_int, c_uint, c_ulong, c_void};
 use std::ptr;
+use std::sync::atomic::{AtomicPtr, Ordering};
 use std::sync::{Mutex, MutexGuard, OnceLock};
 
 use x11_dl::xlib::{self, Display, Window, Xlib};
@@ -28,6 +29,9 @@ struct X {
     cross: c_ulong,
     /// The plug-ins' windows: what happened to them.
     plugin_windows: HashMap<Window, PluginNote>,
+    /// The plug-in editors' child windows made by [`open_embedded_window`]:
+    /// their place and size (x, y, width, height).
+    embedded_windows: HashMap<Window, (i32, i32, i32, i32)>,
 }
 
 /// What happened to a plug-in's window since its owner last looked.
@@ -50,10 +54,33 @@ fn x() -> Option<MutexGuard<'static, X>> {
     X11.get_or_init(connect).as_ref()?.lock().ok()
 }
 
-/// X errors (a window gone between two calls) are not fatal: they are
-/// left out.
-unsafe extern "C" fn ignore_error(_: *mut Display, _: *mut xlib::XErrorEvent) -> c_int {
-    0
+/// This connection's display, for [`x_error_handler`].
+static OUR_DISPLAY: AtomicPtr<Display> = AtomicPtr::new(ptr::null_mut());
+
+/// The handler installed before ours (the window library's, when it runs on
+/// X11).
+#[allow(clippy::type_complexity)]
+static PREVIOUS_HANDLER: Mutex<
+    Option<unsafe extern "C" fn(*mut Display, *mut xlib::XErrorEvent) -> c_int>,
+> = Mutex::new(None);
+
+/// `XSetErrorHandler` is process-wide, not per display. Errors on BananaV's
+/// own connection (a window gone between two calls: BadWindow, as when an
+/// editor window closes) are left out. Other connections' errors (the
+/// window library's) go to the handler that was there before.
+unsafe extern "C" fn x_error_handler(
+    display: *mut Display,
+    event: *mut xlib::XErrorEvent,
+) -> c_int {
+    if display == OUR_DISPLAY.load(Ordering::Relaxed) {
+        return 0;
+    }
+    let previous = PREVIOUS_HANDLER.lock().ok().and_then(|p| *p);
+    match previous {
+        // SAFETY: the earlier handler's own signature.
+        Some(f) => unsafe { f(display, event) },
+        None => 0,
+    }
 }
 
 fn connect() -> Option<Mutex<X>> {
@@ -65,11 +92,18 @@ fn connect() -> Option<Mutex<X>> {
         if display.is_null() {
             return None;
         }
-        // Xlib's own handler ends the process on an error; the window
-        // library's (when it runs on X11) is kept.
-        let before = (lib.XSetErrorHandler)(Some(ignore_error));
-        if before.is_some() {
-            (lib.XSetErrorHandler)(before);
+        // Xlib's own handler ends the process on an error: ours stays
+        // installed for our connection and passes the window library's
+        // errors (other displays) to the handler already there.
+        OUR_DISPLAY.store(display, Ordering::Relaxed);
+        let ours: unsafe extern "C" fn(*mut Display, *mut xlib::XErrorEvent) -> c_int =
+            x_error_handler;
+        let before = (lib.XSetErrorHandler)(Some(ours));
+        if let Some(before) = before
+            && !std::ptr::fn_addr_eq(before, ours)
+            && let Ok(mut previous) = PREVIOUS_HANDLER.lock()
+        {
+            *previous = Some(before);
         }
         let root = (lib.XDefaultRootWindow)(display);
         Some(Mutex::new(X {
@@ -81,6 +115,7 @@ fn connect() -> Option<Mutex<X>> {
             grabbed: false,
             cross: 0,
             plugin_windows: HashMap::new(),
+            embedded_windows: HashMap::new(),
         }))
     }
 }
@@ -206,6 +241,70 @@ impl X {
             )
         };
         (ok != 0).then_some((rx, ry, mask))
+    }
+}
+
+/// The GLX calls needed to release a context that another library (a
+/// plug-in's editor) left current on this thread: wgpu's OpenGL backend is
+/// pure EGL, and libglvnd tags a thread's current context with the API that
+/// made it current (GLX or EGL), refusing `eglMakeCurrent` over a GLX one.
+/// Loaded from `libGL.so.1` at run time, once.
+struct Glx {
+    _library: libloading::Library,
+    get_current_context: unsafe extern "C" fn() -> *mut c_void,
+    get_current_display: unsafe extern "C" fn() -> *mut c_void,
+    make_current: unsafe extern "C" fn(*mut c_void, c_ulong, *mut c_void) -> c_int,
+}
+
+fn glx() -> Option<&'static Glx> {
+    static GLX: OnceLock<Option<Glx>> = OnceLock::new();
+    GLX.get_or_init(|| {
+        // SAFETY: dlopen of a system library; its symbols are copied out as
+        // plain function pointers while the library stays alive here.
+        let lib = unsafe { libloading::Library::new("libGL.so.1") }.ok()?;
+        // SAFETY: each symbol's type is GLX's own declaration (glx.h).
+        unsafe {
+            let get_current_context = *lib
+                .get::<unsafe extern "C" fn() -> *mut c_void>(b"glXGetCurrentContext\0")
+                .ok()?;
+            let get_current_display = *lib
+                .get::<unsafe extern "C" fn() -> *mut c_void>(b"glXGetCurrentDisplay\0")
+                .ok()?;
+            let make_current = *lib
+                .get::<unsafe extern "C" fn(*mut c_void, c_ulong, *mut c_void) -> c_int>(
+                    b"glXMakeCurrent\0",
+                )
+                .ok()?;
+            Some(Glx {
+                _library: lib,
+                get_current_context,
+                get_current_display,
+                make_current,
+            })
+        }
+    })
+    .as_ref()
+}
+
+/// Releases a GLX context that is current on this thread, if any: a
+/// plug-in's editor may leave its own GLX context current after it attaches
+/// or draws, and wgpu's EGL backend then cannot bind its own on this
+/// thread. Returns whether one was released.
+pub fn release_glx_context() -> bool {
+    let Some(glx) = glx() else {
+        return false;
+    };
+    // SAFETY: plain GLX "unbind" calls: the display is the current
+    // context's own, and no context/drawable is bound afterwards.
+    unsafe {
+        if (glx.get_current_context)().is_null() {
+            return false;
+        }
+        let display = (glx.get_current_display)();
+        if display.is_null() {
+            return false;
+        }
+        (glx.make_current)(display, 0, ptr::null_mut()) != 0
     }
 }
 
@@ -449,6 +548,158 @@ impl X {
             }
         }
     }
+}
+
+/// A child window of `parent` (BananaV's FX window) for a plug-in's editor,
+/// at `at_x`, `at_y` in its client area, `w` × `h` pixels big.
+pub(crate) fn open_embedded_window(
+    parent: Window,
+    at_x: i32,
+    at_y: i32,
+    w: i32,
+    h: i32,
+) -> Option<Window> {
+    if parent == 0 {
+        return None;
+    }
+    let mut x = x()?;
+    let (w, h) = (w.max(1), h.max(1));
+    // SAFETY: an open connection; the parent is the FX window (a window
+    // library's, checked live by the window library's own window).
+    let window = unsafe {
+        let screen = (x.lib.XDefaultScreen)(x.display);
+        let black = (x.lib.XBlackPixel)(x.display, screen);
+        let w = (x.lib.XCreateSimpleWindow)(
+            x.display,
+            parent,
+            at_x,
+            at_y,
+            w as c_uint,
+            h as c_uint,
+            0,
+            black,
+            black,
+        );
+        if w != 0 {
+            (x.lib.XFlush)(x.display);
+        }
+        w
+    };
+    if window == 0 {
+        return None;
+    }
+    x.embedded_windows.insert(window, (at_x, at_y, w, h));
+    Some(window)
+}
+
+pub(crate) fn place_embedded_window(window: Window, at_x: i32, at_y: i32, w: i32, h: i32) {
+    let Some(mut x) = x() else {
+        return;
+    };
+    let Some(place) = x.embedded_windows.get_mut(&window) else {
+        return;
+    };
+    let (w, h) = (w.max(1), h.max(1));
+    *place = (at_x, at_y, w, h);
+    // SAFETY: an open connection and a window made here.
+    unsafe {
+        (x.lib.XMoveResizeWindow)(x.display, window, at_x, at_y, w as c_uint, h as c_uint);
+        (x.lib.XFlush)(x.display);
+    }
+}
+
+pub(crate) fn resize_embedded_window(window: Window, w: i32, h: i32) {
+    let Some(mut x) = x() else {
+        return;
+    };
+    let Some(place) = x.embedded_windows.get_mut(&window) else {
+        return;
+    };
+    let (w, h) = (w.max(1), h.max(1));
+    let (at_x, at_y) = (place.0, place.1);
+    *place = (at_x, at_y, w, h);
+    // SAFETY: an open connection and a window made here.
+    unsafe {
+        (x.lib.XMoveResizeWindow)(x.display, window, at_x, at_y, w as c_uint, h as c_uint);
+        (x.lib.XFlush)(x.display);
+    }
+}
+
+pub(crate) fn show_embedded_window(window: Window, on: bool) {
+    let Some(x) = x() else {
+        return;
+    };
+    if !x.embedded_windows.contains_key(&window) {
+        return;
+    }
+    // SAFETY: an open connection and a window made here.
+    unsafe {
+        if on {
+            (x.lib.XMapWindow)(x.display, window);
+        } else {
+            (x.lib.XUnmapWindow)(x.display, window);
+        }
+        (x.lib.XFlush)(x.display);
+    }
+}
+
+pub(crate) fn embedded_window_alive(window: Window) -> bool {
+    let Some(x) = x() else {
+        return false;
+    };
+    if !x.embedded_windows.contains_key(&window) {
+        return false;
+    }
+    let mut attrs: xlib::XWindowAttributes = unsafe { std::mem::zeroed() };
+    // SAFETY: an open connection; the attributes are filled by Xlib.
+    unsafe { (x.lib.XGetWindowAttributes)(x.display, window, &mut attrs) != 0 }
+}
+
+pub(crate) fn close_embedded_window(window: Window) {
+    let Some(mut x) = x() else {
+        return;
+    };
+    if x.embedded_windows.remove(&window).is_none() {
+        return;
+    }
+    // SAFETY: an open connection and a window made here (already gone when
+    // its parent went: the error is left out by our handler).
+    unsafe {
+        (x.lib.XDestroyWindow)(x.display, window);
+        (x.lib.XFlush)(x.display);
+    }
+}
+
+/// This process's top-level window titled `title`: from the window manager's
+/// client list, or (without one) from the root window's children.
+pub fn find_window(title: &str) -> Option<Window> {
+    let mut x = x()?;
+    if let Some(&(w, _)) = x.own_windows().iter().find(|(_, t)| t == title) {
+        return Some(w);
+    }
+    let mut root_out: Window = 0;
+    let mut parent_out: Window = 0;
+    let mut children: *mut Window = ptr::null_mut();
+    let mut count: c_uint = 0;
+    // SAFETY: an open connection; the children list is freed below.
+    let ok = unsafe {
+        (x.lib.XQueryTree)(
+            x.display,
+            x.root,
+            &mut root_out,
+            &mut parent_out,
+            &mut children,
+            &mut count,
+        )
+    };
+    if ok == 0 || children.is_null() {
+        return None;
+    }
+    let list = unsafe { std::slice::from_raw_parts(children, count as usize) }.to_vec();
+    // SAFETY: the list Xlib allocated.
+    unsafe { (x.lib.XFree)(children.cast()) };
+    list.into_iter()
+        .find(|&w| x.title(w).as_deref() == Some(title))
 }
 
 /// A top-level window for a plug-in's editor, `w` × `h`, titled `title`:
@@ -762,5 +1013,284 @@ mod tests {
         assert!(key_char(0x1e).is_some_and(|c| c.eq_ignore_ascii_case(&'a')));
         assert!(capture_mouse("anything"));
         release_mouse();
+    }
+
+    #[test]
+    fn releasing_glx_context_is_safe_without_one() {
+        assert!(!release_glx_context());
+    }
+
+    /// GLX's calls to make a context current for the test (glx.h).
+    struct GlxTest {
+        _lib: libloading::Library,
+        get_current_context: unsafe extern "C" fn() -> *mut c_void,
+        choose_fb_config:
+            unsafe extern "C" fn(*mut Display, c_int, *const c_int, *mut c_int) -> *mut *mut c_void,
+        create_pbuffer: unsafe extern "C" fn(*mut Display, *mut c_void, *const c_int) -> c_ulong,
+        create_new_context: unsafe extern "C" fn(
+            *mut Display,
+            *mut c_void,
+            c_int,
+            *mut c_void,
+            c_int,
+        ) -> *mut c_void,
+        make_current: unsafe extern "C" fn(*mut Display, c_ulong, *mut c_void) -> c_int,
+        destroy_context: unsafe extern "C" fn(*mut Display, *mut c_void),
+        destroy_pbuffer: unsafe extern "C" fn(*mut Display, c_ulong),
+    }
+
+    impl GlxTest {
+        fn open() -> Option<GlxTest> {
+            // SAFETY: dlopen of a system library; its symbols are copied out
+            // as plain function pointers while the library stays alive here.
+            let lib = unsafe { libloading::Library::new("libGL.so.1") }.ok()?;
+            // SAFETY: each symbol's type is GLX's own declaration (glx.h).
+            unsafe {
+                Some(GlxTest {
+                    get_current_context: *lib
+                        .get::<unsafe extern "C" fn() -> *mut c_void>(
+                            b"glXGetCurrentContext\0",
+                        )
+                        .ok()?,
+                    choose_fb_config: *lib
+                        .get::<unsafe extern "C" fn(
+                            *mut Display,
+                            c_int,
+                            *const c_int,
+                            *mut c_int,
+                        ) -> *mut *mut c_void>(b"glXChooseFBConfig\0")
+                        .ok()?,
+                    create_pbuffer: *lib
+                        .get::<unsafe extern "C" fn(*mut Display, *mut c_void, *const c_int) -> c_ulong>(
+                            b"glXCreatePbuffer\0",
+                        )
+                        .ok()?,
+                    create_new_context: *lib
+                        .get::<unsafe extern "C" fn(
+                            *mut Display,
+                            *mut c_void,
+                            c_int,
+                            *mut c_void,
+                            c_int,
+                        ) -> *mut c_void>(b"glXCreateNewContext\0")
+                        .ok()?,
+                    make_current: *lib
+                        .get::<unsafe extern "C" fn(*mut Display, c_ulong, *mut c_void) -> c_int>(
+                            b"glXMakeCurrent\0",
+                        )
+                        .ok()?,
+                    destroy_context: *lib
+                        .get::<unsafe extern "C" fn(*mut Display, *mut c_void)>(
+                            b"glXDestroyContext\0",
+                        )
+                        .ok()?,
+                    destroy_pbuffer: *lib
+                        .get::<unsafe extern "C" fn(*mut Display, c_ulong)>(
+                            b"glXDestroyPbuffer\0",
+                        )
+                        .ok()?,
+                    _lib: lib,
+                })
+            }
+        }
+    }
+
+    /// With an X server (`xvfb-run` in the CI): a BadWindow on BananaV's own
+    /// connection is left out (before the fix it went to the window
+    /// library's handler, or Xlib's default that ends the process).
+    #[test]
+    fn a_bad_window_on_our_connection_is_ignored() {
+        let Some(mut x) = x() else {
+            return;
+        };
+        let atom = x.atom("_NET_WM_PID");
+        // A window id that does not exist: XGetWindowProperty gives BadWindow.
+        let gone = x.root.wrapping_add(0x00ff_fffe);
+        let (lib, display) = (&x.lib, x.display);
+        // SAFETY: an open connection; Xlib generates the error and XSync
+        // waits for it without ending the process.
+        unsafe {
+            let mut actual = 0;
+            let mut format = 0;
+            let mut items = 0;
+            let mut after = 0;
+            let mut data: *mut u8 = ptr::null_mut();
+            (lib.XGetWindowProperty)(
+                display,
+                gone,
+                atom,
+                0,
+                1,
+                xlib::False,
+                xlib::AnyPropertyType as c_ulong,
+                &mut actual,
+                &mut format,
+                &mut items,
+                &mut after,
+                &mut data,
+            );
+            (lib.XSync)(display, xlib::False);
+        }
+    }
+
+    /// Our handler passes another display's errors (the window library's) to
+    /// the handler that was there before, and swallows only its own.
+    #[test]
+    fn the_error_handler_forwards_other_displays_only() {
+        use std::sync::atomic::AtomicUsize;
+        static SEEN: AtomicUsize = AtomicUsize::new(0);
+        unsafe extern "C" fn record(_: *mut Display, _: *mut xlib::XErrorEvent) -> c_int {
+            SEEN.fetch_add(1, Ordering::Relaxed);
+            0
+        }
+        let Some(x) = x() else {
+            return;
+        };
+        let saved = PREVIOUS_HANDLER
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .replace(record);
+        let mut event: xlib::XErrorEvent = unsafe { std::mem::zeroed() };
+        let before = SEEN.load(Ordering::Relaxed);
+        // SAFETY: the handler's signature; a zeroed event it only passes on.
+        unsafe {
+            assert_eq!(x_error_handler(x.display, &mut event), 0);
+            assert_eq!(SEEN.load(Ordering::Relaxed), before);
+            let other = std::ptr::dangling_mut::<Display>();
+            assert_eq!(x_error_handler(other, &mut event), 0);
+            assert_eq!(SEEN.load(Ordering::Relaxed), before + 1);
+        }
+        *PREVIOUS_HANDLER.lock().unwrap_or_else(|e| e.into_inner()) = saved;
+    }
+
+    /// With an X server (`xvfb-run` in the CI): an editor's child window is
+    /// made inside a parent window, placed, resized, hidden, shown and
+    /// closed; a top-level window is found by its title.
+    #[test]
+    fn embedded_windows_live_in_a_parent_and_windows_are_found_by_title() {
+        let title = "bananav-test-parent";
+        let parent = {
+            let Some(x) = x() else {
+                return;
+            };
+            let screen = unsafe { (x.lib.XDefaultScreen)(x.display) };
+            let root = x.root;
+            // SAFETY: an open connection; the parent window is destroyed below.
+            unsafe {
+                let black = (x.lib.XBlackPixel)(x.display, screen);
+                let parent =
+                    (x.lib.XCreateSimpleWindow)(x.display, root, 10, 20, 300, 200, 0, black, black);
+                assert_ne!(parent, 0);
+                let name = c"bananav-test-parent";
+                (x.lib.XStoreName)(x.display, parent, name.as_ptr());
+                (x.lib.XMapWindow)(x.display, parent);
+                (x.lib.XSync)(x.display, xlib::False);
+                parent
+            }
+        };
+        assert_eq!(find_window(title), Some(parent));
+        let child = open_embedded_window(parent, 5, 6, 100, 80).expect("child window");
+        assert!(embedded_window_alive(child));
+        // A new child window is unmapped until it is shown.
+        let map_state = |w| {
+            x().map(|x| {
+                let mut attrs: xlib::XWindowAttributes = unsafe { std::mem::zeroed() };
+                // SAFETY: an open connection; Xlib fills the attributes.
+                if unsafe { (x.lib.XGetWindowAttributes)(x.display, w, &mut attrs) } == 0 {
+                    return 0;
+                }
+                attrs.map_state
+            })
+        };
+        assert_eq!(map_state(child), Some(xlib::IsUnmapped));
+        assert_eq!(
+            x().and_then(|x| x.embedded_windows.get(&child).copied()),
+            Some((5, 6, 100, 80))
+        );
+        place_embedded_window(child, 12, 14, 120, 90);
+        resize_embedded_window(child, 130, 100);
+        assert_eq!(
+            x().and_then(|x| x.embedded_windows.get(&child).copied()),
+            Some((12, 14, 130, 100))
+        );
+        show_embedded_window(child, true);
+        assert_ne!(map_state(child), Some(xlib::IsUnmapped));
+        show_embedded_window(child, false);
+        assert_eq!(map_state(child), Some(xlib::IsUnmapped));
+        close_embedded_window(child);
+        assert!(!embedded_window_alive(child));
+        if let Some(x) = x() {
+            // SAFETY: the parent made above; a destroyed parent's child gives
+            // BadWindow, which our handler leaves out.
+            unsafe {
+                (x.lib.XDestroyWindow)(x.display, parent);
+                (x.lib.XSync)(x.display, xlib::False);
+            }
+        }
+    }
+
+    /// With an X server that has GLX (`xvfb-run` in the CI): a GLX context
+    /// left current on the thread (as a plug-in's editor leaves its own) is
+    /// let go, so wgpu's EGL backend can bind its context next.
+    #[test]
+    fn releases_a_glx_context_left_current() {
+        let Some(glx) = GlxTest::open() else {
+            return;
+        };
+        let Some(x) = x() else {
+            return;
+        };
+        const GLX_DRAWABLE_TYPE: c_int = 0x8010;
+        const GLX_PBUFFER_BIT: c_int = 0x0004;
+        const GLX_RENDER_TYPE: c_int = 0x8011;
+        const GLX_RGBA_BIT: c_int = 0x0001;
+        const GLX_RGBA_TYPE: c_int = 0x8014;
+        const GLX_PBUFFER_HEIGHT: c_int = 0x8040;
+        const GLX_PBUFFER_WIDTH: c_int = 0x8041;
+        let fb_attribs = [
+            GLX_DRAWABLE_TYPE,
+            GLX_PBUFFER_BIT,
+            GLX_RENDER_TYPE,
+            GLX_RGBA_BIT,
+            0,
+        ];
+        let pb_attribs = [GLX_PBUFFER_WIDTH, 1, GLX_PBUFFER_HEIGHT, 1, 0];
+        let (display, free) = (x.display, x.lib.XFree);
+        // SAFETY: an open display connection; each object made here is freed
+        // below with GLX's and Xlib's own calls.
+        unsafe {
+            let screen = (x.lib.XDefaultScreen)(display);
+            let mut count = 0;
+            let configs = (glx.choose_fb_config)(display, screen, fb_attribs.as_ptr(), &mut count);
+            if configs.is_null() || count <= 0 {
+                return;
+            }
+            let config = *configs;
+            let pbuffer = (glx.create_pbuffer)(display, config, pb_attribs.as_ptr());
+            let context =
+                (glx.create_new_context)(display, config, GLX_RGBA_TYPE, ptr::null_mut(), 1);
+            if pbuffer == 0 || context.is_null() {
+                if !context.is_null() {
+                    (glx.destroy_context)(display, context);
+                }
+                if pbuffer != 0 {
+                    (glx.destroy_pbuffer)(display, pbuffer);
+                }
+                free(configs.cast());
+                return;
+            }
+            let bound = (glx.make_current)(display, pbuffer, context) != 0;
+            if bound {
+                assert_eq!((glx.get_current_context)(), context);
+                assert!(release_glx_context());
+                assert!((glx.get_current_context)().is_null());
+                // Already released: nothing left to let go.
+                assert!(!release_glx_context());
+            }
+            (glx.make_current)(display, 0, ptr::null_mut());
+            (glx.destroy_pbuffer)(display, pbuffer);
+            (glx.destroy_context)(display, context);
+            free(configs.cast());
+        }
     }
 }
