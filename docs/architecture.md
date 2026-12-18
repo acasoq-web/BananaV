@@ -712,17 +712,21 @@ Other keys are the program's (the keyboard map, Global), as VEGAS's.
 
 ### The graphics card's start
 
-The graphics card is usable as soon as it opens (`accel.rs`): if its
-preferred graphics interface cannot open, `bv-gpu` tries the same card
-through the next available interface (Vulkan, then OpenGL) before the
-processor takes over. Frames draw on it while `Gpu::warm_up` compiles the
-kernels on a few threads of low priority, each frame waiting only for the
-kernels it uses (`Kernels::pipeline`: a cell each, the compiler outside the
-map's lock). The window paints while playing when the project's next frame
-is due (`until_next_picture`, 60 times a second at least), not as often as
-the screen allows; the preview's thread wakes it only for a frame already
-late. What the Explorer's tree shows of the disks is read on a thread of its
-own (`TreeRoots`): no frame touches a disk.
+The graphics card is usable as soon as it opens (`accel.rs`). Video
+Settings lists usable physical cards and explicit OpenGL and Vulkan
+renderer choices when those backends expose an adapter capable of the
+compositor. These choices can include software adapters, even though
+Automatic skips them; choosing one forces that backend rather than relying
+on the driver's preferred interface. This gives OpenFX plug-ins that need
+OpenGL a way to use that path when the physical card is not listed. Frames
+draw on the selected adapter while `Gpu::warm_up` compiles the kernels on a
+few threads of low priority, each frame waiting only for the kernels it
+uses (`Kernels::pipeline`: a cell each, the compiler outside the map's
+lock). The window paints while playing when the project's next frame is
+due (`until_next_picture`, 60 times a second at least), not as often as the
+screen allows; the preview's thread wakes it only for a frame already
+late. What the Explorer's tree shows of the disks is read on a thread of
+its own (`TreeRoots`): no frame touches a disk.
 
 ### Pan/Crop
 
@@ -1182,7 +1186,9 @@ when the view, the effect's values, the pen or the plug-in ask, and for
 a new time alone while playing at most every 100 ms (`OverlayDrawn`:
 reading it back waits for the card, which slowed the whole interface
 down) —; none where the card has no OpenGL for it,
-`bv_ofx::opengl_overlays`) — and binaries loaded
+`bv_ofx::opengl_overlays`) — selecting the OpenGL renderer in Video
+Settings forces the compositor onto that backend when it is available —
+and binaries loaded
 at run time; plug-ins get the main window as the host's
 `kOfxPropHostOSHandle`, the parent of their own dialogs
 (`bv_ofx::set_host_window`, `app.rs`' `follow_host_window`). BananaV
