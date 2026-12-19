@@ -6413,4 +6413,80 @@ mod tests {
             assert_eq!(at(line), on_line, "{tool:?} on a line");
         }
     }
+
+    /// The Presets menu opens in the FX window and closes on a click outside:
+    /// no popup stays open over the embedded editor after it closes.
+    #[test]
+    fn the_presets_menu_closes_on_a_click_outside() {
+        use bv_timeline::EffectKind;
+        use egui_kittest::Harness;
+        use egui_kittest::kittest::Queryable;
+        crate::i18n::set_language(crate::i18n::Language::English);
+        let mut app = BananaApp::new(egui::Context::default());
+        app.welcome_for_review("closed");
+        app.load_demo();
+        let id = app.primary_clip().expect("an event picked");
+        let target = FxTarget::Clip(id);
+        let fx = Effect::new(EffectKind::Invert);
+        app.modify(|p| target.set_chain(p, vec![fx]));
+        app.clip_windows.clip_fx = Some(id);
+        let mut h = Harness::builder()
+            .with_size(vec2(1600.0, 960.0))
+            .with_step_dt(1.0 / 60.0)
+            .build_ui_state(
+                |ui, app: &mut BananaApp| {
+                    crate::apply_theme(ui.ctx());
+                    app.frame(ui);
+                },
+                app,
+            );
+        h.run_steps(6);
+        assert!(
+            h.state().clip_windows.fx_window().is_some(),
+            "the window open"
+        );
+        let label = h.get_by_label("Preset:").rect();
+        let combo = h
+            .query_all_by_role(egui::accesskit::Role::ComboBox)
+            .map(|n| n.rect())
+            .find(|r| (r.center().y - label.center().y).abs() < 6.0 && r.left() > label.left())
+            .expect("the Presets menu");
+        let at = combo.center();
+        h.event(egui::Event::PointerMoved(at));
+        h.step();
+        h.event(button(at, true));
+        h.step();
+        h.event(button(at, false));
+        h.run_steps(3);
+        assert!(egui::Popup::is_any_open(&h.ctx), "the Presets menu open");
+        // The open menu is seen above the window, and it cuts out only its
+        // own part of the editor: never the whole editor.
+        let popups = crate::vst_ui::overlay_rects(&h.ctx);
+        assert!(!popups.is_empty(), "the Presets dropdown is drawn above");
+        let room = egui::Rect::from_min_size(pos2(20.0, 140.0), vec2(700.0, 460.0));
+        let covers = crate::vst_ui::cover_rects(room, 1.0, (700, 460), &popups, false);
+        assert!(
+            !covers.is_empty(),
+            "the dropdown cuts out its part of the editor"
+        );
+        assert!(
+            covers.iter().all(|c| c[2] < 700 || c[3] < 460),
+            "not the whole editor: {covers:?}"
+        );
+        let outside = pos2(at.x, at.y + 400.0);
+        h.event(egui::Event::PointerMoved(outside));
+        h.step();
+        h.event(button(outside, true));
+        h.step();
+        h.event(button(outside, false));
+        h.run_steps(3);
+        assert!(
+            !egui::Popup::is_any_open(&h.ctx),
+            "no popup stays open after the click outside"
+        );
+        assert!(
+            crate::vst_ui::overlay_rects(&h.ctx).is_empty(),
+            "no popup rectangle stays above after the click outside"
+        );
+    }
 }

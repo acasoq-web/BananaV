@@ -200,10 +200,13 @@ struct Embedded {
     size: (i32, i32),
     placed: Option<[i32; 4]>,
     shown: Shown,
+    /// The rectangles of the editor cut out for open menus, last applied.
+    cover: Vec<[i32; 4]>,
 }
 
-/// Whether an embedded editor's child window is shown now. It starts hidden:
-/// on Linux the child window is made unmapped, so its first frame must map it.
+/// Whether an embedded editor's child window is shown now. It starts off:
+/// on Linux the child window is made unmapped, so its first frame must map
+/// it.
 struct Shown(bool);
 
 impl Shown {
@@ -777,6 +780,7 @@ impl Page {
             size,
             placed: None,
             shown: Shown::new(),
+            cover: Vec::new(),
         });
         true
     }
@@ -851,13 +855,32 @@ impl Page {
             w,
             h,
         ];
-        if emb.placed != Some(place) {
+        let placed = emb.placed != Some(place);
+        if placed {
             emb.window.place(place[0], place[1], place[2], place[3]);
             emb.placed = Some(place);
         }
-        let show = !egui::Popup::is_any_open(ui.ctx()) && !crate::floating::modal(ui.ctx());
-        if let Some(on) = emb.shown.change(show) {
+        if let Some(on) = emb.shown.change(true) {
             emb.window.set_visible(on);
+        }
+        // Cut out only the part of the editor under open egui menus, so the
+        // menu shows above the native child and the rest stays visible.
+        let modal = crate::floating::modal(ui.ctx());
+        let popups = if modal {
+            Vec::new()
+        } else {
+            overlay_rects(ui.ctx())
+        };
+        let covers = cover_rects(rect, unit, emb.size, &popups, modal);
+        // A moved or resized child takes a new region on Windows, whose old
+        // region would still have the old client size.
+        if emb.cover != covers || placed {
+            emb.window.set_cover_rects(&covers);
+            emb.cover = covers;
+            // One more frame, in case the popup appeared after this point.
+            if !emb.cover.is_empty() {
+                ui.ctx().request_repaint();
+            }
         }
         room
     }
@@ -1473,9 +1496,68 @@ pub(crate) fn page(
     }
 }
 
+/// The rectangles egui draws above this viewport's content (open menus,
+/// popups and tooltips). Layers of other viewports have no response in this
+/// viewport's pass, so they are left out.
+pub(crate) fn overlay_rects(ctx: &egui::Context) -> Vec<egui::Rect> {
+    let layers: Vec<egui::LayerId> = ctx.memory(|m| {
+        m.areas()
+            .visible_layer_ids()
+            .into_iter()
+            .filter(|l| matches!(l.order, egui::Order::Foreground | egui::Order::Tooltip))
+            .collect()
+    });
+    let mut rects = Vec::new();
+    for layer in layers {
+        let Some(response) = ctx.read_response(layer.id) else {
+            continue;
+        };
+        let rect = response.rect;
+        if rect.is_positive() && rect.width().is_finite() && rect.height().is_finite() {
+            rects.push(rect);
+        }
+    }
+    rects
+}
+
+/// The parts of the editor's room, in the child window's own unit, that
+/// `popups` cover: each popup rectangle intersected with the room and
+/// clamped to the editor. A modal dialog covers the whole editor.
+pub(crate) fn cover_rects(
+    room: egui::Rect,
+    unit: f32,
+    size: (i32, i32),
+    popups: &[egui::Rect],
+    modal: bool,
+) -> Vec<[i32; 4]> {
+    let (w, h) = (size.0.max(1), size.1.max(1));
+    if modal {
+        return vec![[0, 0, w, h]];
+    }
+    let mut out = Vec::new();
+    for popup in popups {
+        let r = room.intersect(*popup);
+        if !r.is_positive() {
+            continue;
+        }
+        // Outwards, so no sliver of the native child stays over the popup.
+        let x0 = ((r.min.x - room.min.x) * unit).floor().clamp(0.0, w as f32) as i32;
+        let y0 = ((r.min.y - room.min.y) * unit).floor().clamp(0.0, h as f32) as i32;
+        let x1 = ((r.max.x - room.min.x) * unit).ceil().clamp(0.0, w as f32) as i32;
+        let y1 = ((r.max.y - room.min.y) * unit).ceil().clamp(0.0, h as f32) as i32;
+        if x1 > x0 && y1 > y0 {
+            out.push([x0, y0, x1 - x0, y1 - y0]);
+        }
+    }
+    out.sort_unstable();
+    out.dedup();
+    out
+}
+
 #[cfg(test)]
 mod tests {
-    use super::Shown;
+    use super::{Shown, cover_rects};
+    use crate::egui::{Rect, pos2, vec2};
 
     /// An embedded editor's child window starts unmapped: its first visible
     /// frame must call `set_visible(true)`, and only a change must call it.
@@ -1486,5 +1568,41 @@ mod tests {
         assert_eq!(shown.change(true), None);
         assert_eq!(shown.change(false), Some(false));
         assert_eq!(shown.change(true), Some(true));
+    }
+
+    /// Only the part of the editor under an open menu is cut out: the rest
+    /// stays visible. Menus outside the editor and closed menus cut nothing.
+    #[test]
+    fn a_menu_cuts_out_only_its_part_of_the_editor() {
+        let room = Rect::from_min_size(pos2(20.0, 150.0), vec2(300.0, 200.0));
+        let size = (600, 400);
+        // Two pixels a point: the popup covers points (30, 160)-(200, 300).
+        let popup = Rect::from_min_max(pos2(30.0, 160.0), pos2(200.0, 300.0));
+        assert_eq!(
+            cover_rects(room, 2.0, size, &[popup], false),
+            vec![[20, 20, 340, 280]]
+        );
+        // Fractional edges round outwards: no sliver stays over the popup.
+        let frac = Rect::from_min_max(pos2(30.3, 160.3), pos2(200.0, 300.0));
+        assert_eq!(
+            cover_rects(room, 2.0, size, &[frac], false),
+            vec![[20, 20, 340, 280]]
+        );
+        // A popup outside the editor cuts nothing.
+        let outside = Rect::from_min_max(pos2(400.0, 10.0), pos2(500.0, 80.0));
+        assert!(cover_rects(room, 2.0, size, &[outside], false).is_empty());
+        // A popup that hangs over the editor is clamped to it.
+        let corner = Rect::from_min_max(pos2(300.0, 330.0), pos2(400.0, 400.0));
+        assert_eq!(
+            cover_rects(room, 2.0, size, &[corner], false),
+            vec![[560, 360, 40, 40]]
+        );
+        // A modal dialog covers the whole editor.
+        assert_eq!(
+            cover_rects(room, 2.0, size, &[popup], true),
+            vec![[0, 0, 600, 400]]
+        );
+        // No menu: nothing is cut out.
+        assert!(cover_rects(room, 2.0, size, &[], false).is_empty());
     }
 }

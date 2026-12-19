@@ -337,11 +337,16 @@ mod imp {
     #[link(name = "user32")]
     unsafe extern "system" {
         fn IsWindow(hwnd: Hwnd) -> i32;
+        fn GetClientRect(hwnd: Hwnd, rect: *mut Rect) -> i32;
+        fn SetWindowRgn(hwnd: Hwnd, region: isize, redraw: i32) -> i32;
     }
 
     #[link(name = "gdi32")]
     unsafe extern "system" {
         fn CreateSolidBrush(color: u32) -> isize;
+        fn CreateRectRgn(left: i32, top: i32, right: i32, bottom: i32) -> isize;
+        fn CombineRgn(dest: isize, src1: isize, src2: isize, mode: i32) -> i32;
+        fn DeleteObject(object: isize) -> i32;
     }
 
     const WS_CHILD: u32 = 0x4000_0000;
@@ -435,6 +440,44 @@ mod imp {
             unsafe { ShowWindow(self.hwnd, if on { SW_SHOWNOACTIVATE } else { SW_HIDE }) };
         }
 
+        /// Cuts `rects` (relative to this window, in pixels) out of its
+        /// region so the egui menu above it shows and takes clicks; the rest
+        /// of the plug-in's window stays visible. Empty: the whole window.
+        pub fn set_cover_rects(&self, rects: &[[i32; 4]]) {
+            // SAFETY: the window's own handle; regions made here are freed or
+            // given to the system.
+            unsafe {
+                if rects.is_empty() {
+                    SetWindowRgn(self.hwnd, 0, 1);
+                    return;
+                }
+                let mut client = Rect::default();
+                if GetClientRect(self.hwnd, &mut client) == 0 {
+                    return;
+                }
+                let full = CreateRectRgn(0, 0, client.right, client.bottom);
+                if full == 0 {
+                    return;
+                }
+                for r in rects {
+                    let cut = CreateRectRgn(
+                        r[0],
+                        r[1],
+                        r[0].saturating_add(r[2]),
+                        r[1].saturating_add(r[3]),
+                    );
+                    if cut != 0 {
+                        // RGN_DIFF: the child's rectangle minus the cover.
+                        CombineRgn(full, full, cut, 4);
+                        DeleteObject(cut);
+                    }
+                }
+                if SetWindowRgn(self.hwnd, full, 1) == 0 {
+                    DeleteObject(full);
+                }
+            }
+        }
+
         /// It is still there (its parent was not closed under it).
         pub fn alive(&self) -> bool {
             // SAFETY: a plain query.
@@ -497,6 +540,8 @@ impl EmbeddedWindow {
     pub fn place(&self, _x: i32, _y: i32, _w: i32, _h: i32) {}
 
     pub fn set_visible(&self, _on: bool) {}
+
+    pub fn set_cover_rects(&self, _rects: &[[i32; 4]]) {}
 
     pub fn alive(&self) -> bool {
         false
@@ -574,6 +619,12 @@ impl EmbeddedWindow {
 
     pub fn set_visible(&self, on: bool) {
         crate::x11::show_embedded_window(self.window, on);
+    }
+
+    /// Cuts `rects` (relative to this child, in pixels) out of its shape so
+    /// the egui menu above shows; the rest of the editor stays visible.
+    pub fn set_cover_rects(&self, rects: &[[i32; 4]]) {
+        crate::x11::cover_embedded_window(self.window, rects);
     }
 
     pub fn alive(&self) -> bool {
@@ -737,6 +788,12 @@ mod mac {
         /// Shows or hides it (an egui menu over it shows through).
         pub fn set_visible(&self, on: bool) {
             self.view.setHidden(!on);
+        }
+
+        /// Hides it while a menu covers it (no view clipping on macOS); the
+        /// whole view returns when the cover ends.
+        pub fn set_cover_rects(&self, rects: &[[i32; 4]]) {
+            self.set_visible(rects.is_empty());
         }
 
         /// It is still in its window (the window was not closed under it).

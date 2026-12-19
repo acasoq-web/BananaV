@@ -30,9 +30,124 @@ struct X {
     /// The plug-ins' windows: what happened to them.
     plugin_windows: HashMap<Window, PluginNote>,
     /// The plug-in editors' child windows made by [`open_embedded_window`]:
-    /// their place and size (x, y, width, height).
-    embedded_windows: HashMap<Window, (i32, i32, i32, i32)>,
+    /// their place and size, the rectangles menus cut out of their shape
+    /// (relative to the child), and whether they are parked out of the
+    /// parent's clip area (only when there is no Shape extension).
+    embedded_windows: HashMap<Window, EmbeddedPlace>,
+    /// The X server has the Shape extension.
+    shape: bool,
 }
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+struct EmbeddedPlace {
+    x: i32,
+    y: i32,
+    w: i32,
+    h: i32,
+    cover: Vec<[i32; 4]>,
+    parked: bool,
+}
+
+impl EmbeddedPlace {
+    fn at(&self) -> (i32, i32) {
+        if self.parked {
+            (-self.w - 1, self.y)
+        } else {
+            (self.x, self.y)
+        }
+    }
+}
+
+/// One rectangle of the X Shape extension (`XRectangle`, shape.h).
+#[repr(C)]
+#[derive(Clone, Copy, Debug)]
+struct XRectangle {
+    x: i16,
+    y: i16,
+    width: u16,
+    height: u16,
+}
+
+/// The X Shape calls used to cut menus out of an editor's child window, from
+/// `libXext` loaded at run time.
+struct XShape {
+    _library: libloading::Library,
+    query_extension: unsafe extern "C" fn(*mut Display, *mut c_int, *mut c_int) -> c_int,
+    combine_rectangles: unsafe extern "C" fn(
+        *mut Display,
+        Window,
+        c_int,
+        c_int,
+        c_int,
+        *mut XRectangle,
+        c_int,
+        c_int,
+        c_int,
+    ),
+    /// Read by the tests to check the shape cut out.
+    #[cfg_attr(not(test), allow(dead_code))]
+    get_rectangles: unsafe extern "C" fn(
+        *mut Display,
+        Window,
+        c_int,
+        *mut c_int,
+        *mut c_int,
+    ) -> *mut XRectangle,
+}
+
+fn xshape() -> Option<&'static XShape> {
+    static SHAPE: OnceLock<Option<XShape>> = OnceLock::new();
+    SHAPE
+        .get_or_init(|| {
+            // SAFETY: dlopen of a system library; its symbols are copied out as
+            // plain function pointers while the library stays alive here.
+            let lib = unsafe { libloading::Library::new("libXext.so.6") }
+                .or_else(|_| unsafe { libloading::Library::new("libXext.so") })
+                .ok()?;
+            // SAFETY: each symbol's type is the Shape extension's declaration
+            // (shape.h).
+            unsafe {
+                Some(XShape {
+                    query_extension: *lib
+                        .get::<unsafe extern "C" fn(*mut Display, *mut c_int, *mut c_int) -> c_int>(
+                            b"XShapeQueryExtension\0",
+                        )
+                        .ok()?,
+                    combine_rectangles: *lib
+                        .get::<unsafe extern "C" fn(
+                            *mut Display,
+                            Window,
+                            c_int,
+                            c_int,
+                            c_int,
+                            *mut XRectangle,
+                            c_int,
+                            c_int,
+                            c_int,
+                        )>(b"XShapeCombineRectangles\0")
+                        .ok()?,
+                    get_rectangles: *lib
+                        .get::<unsafe extern "C" fn(
+                            *mut Display,
+                            Window,
+                            c_int,
+                            *mut c_int,
+                            *mut c_int,
+                        ) -> *mut XRectangle>(b"XShapeGetRectangles\0")
+                        .ok()?,
+                    _library: lib,
+                })
+            }
+        })
+        .as_ref()
+}
+
+/// Shape rectangle kinds and combine operations (shape.h).
+const SHAPE_BOUNDING: c_int = 0;
+const SHAPE_INPUT: c_int = 2;
+const SHAPE_SET: c_int = 0;
+const SHAPE_SUBTRACT: c_int = 3;
+const SHAPE_UNSORTED: c_int = 0;
 
 /// What happened to a plug-in's window since its owner last looked.
 #[derive(Debug, Default)]
@@ -106,6 +221,10 @@ fn connect() -> Option<Mutex<X>> {
             *previous = Some(before);
         }
         let root = (lib.XDefaultRootWindow)(display);
+        let (mut event_base, mut error_base) = (0, 0);
+        let shape = xshape().is_some_and(|shape| {
+            (shape.query_extension)(display, &mut event_base, &mut error_base) != 0
+        });
         Some(Mutex::new(X {
             randr: Xrandr::open().ok(),
             lib,
@@ -116,6 +235,7 @@ fn connect() -> Option<Mutex<X>> {
             cross: 0,
             plugin_windows: HashMap::new(),
             embedded_windows: HashMap::new(),
+            shape,
         }))
     }
 }
@@ -588,8 +708,73 @@ pub(crate) fn open_embedded_window(
     if window == 0 {
         return None;
     }
-    x.embedded_windows.insert(window, (at_x, at_y, w, h));
+    x.embedded_windows.insert(
+        window,
+        EmbeddedPlace {
+            x: at_x,
+            y: at_y,
+            w,
+            h,
+            cover: Vec::new(),
+            parked: false,
+        },
+    );
     Some(window)
+}
+
+fn shape_rect([x, y, w, h]: [i32; 4]) -> XRectangle {
+    XRectangle {
+        x: x.clamp(0, i32::from(i16::MAX)) as i16,
+        y: y.clamp(0, i32::from(i16::MAX)) as i16,
+        width: w.clamp(0, i32::from(u16::MAX)) as u16,
+        height: h.clamp(0, i32::from(u16::MAX)) as u16,
+    }
+}
+
+/// Puts the child at its saved place and size (or parked, without the Shape
+/// extension), and cuts its covered rectangles out of its shape.
+fn apply_embedded(x: &mut X, window: Window, place: &EmbeddedPlace) {
+    let (at_x, at_y) = place.at();
+    let (w, h) = (place.w.max(1), place.h.max(1));
+    let shape = if x.shape { xshape() } else { None };
+    // SAFETY: an open connection and a window made here; the rectangles
+    // outlive each call.
+    unsafe {
+        (x.lib.XMoveResizeWindow)(x.display, window, at_x, at_y, w as c_uint, h as c_uint);
+        if let Some(shape) = shape {
+            for kind in [SHAPE_BOUNDING, SHAPE_INPUT] {
+                let mut full = shape_rect([0, 0, w, h]);
+                (shape.combine_rectangles)(
+                    x.display,
+                    window,
+                    kind,
+                    0,
+                    0,
+                    &mut full,
+                    1,
+                    SHAPE_SET,
+                    SHAPE_UNSORTED,
+                );
+                for &rect in &place.cover {
+                    let mut cut = shape_rect(rect);
+                    if cut.width > 0 && cut.height > 0 {
+                        (shape.combine_rectangles)(
+                            x.display,
+                            window,
+                            kind,
+                            0,
+                            0,
+                            &mut cut,
+                            1,
+                            SHAPE_SUBTRACT,
+                            SHAPE_UNSORTED,
+                        );
+                    }
+                }
+            }
+        }
+        (x.lib.XFlush)(x.display);
+    }
 }
 
 pub(crate) fn place_embedded_window(window: Window, at_x: i32, at_y: i32, w: i32, h: i32) {
@@ -599,13 +784,12 @@ pub(crate) fn place_embedded_window(window: Window, at_x: i32, at_y: i32, w: i32
     let Some(place) = x.embedded_windows.get_mut(&window) else {
         return;
     };
-    let (w, h) = (w.max(1), h.max(1));
-    *place = (at_x, at_y, w, h);
-    // SAFETY: an open connection and a window made here.
-    unsafe {
-        (x.lib.XMoveResizeWindow)(x.display, window, at_x, at_y, w as c_uint, h as c_uint);
-        (x.lib.XFlush)(x.display);
-    }
+    place.x = at_x;
+    place.y = at_y;
+    place.w = w.max(1);
+    place.h = h.max(1);
+    let place = place.clone();
+    apply_embedded(&mut x, window, &place);
 }
 
 pub(crate) fn resize_embedded_window(window: Window, w: i32, h: i32) {
@@ -615,14 +799,48 @@ pub(crate) fn resize_embedded_window(window: Window, w: i32, h: i32) {
     let Some(place) = x.embedded_windows.get_mut(&window) else {
         return;
     };
-    let (w, h) = (w.max(1), h.max(1));
-    let (at_x, at_y) = (place.0, place.1);
-    *place = (at_x, at_y, w, h);
-    // SAFETY: an open connection and a window made here.
-    unsafe {
-        (x.lib.XMoveResizeWindow)(x.display, window, at_x, at_y, w as c_uint, h as c_uint);
-        (x.lib.XFlush)(x.display);
+    place.w = w.max(1);
+    place.h = h.max(1);
+    let place = place.clone();
+    apply_embedded(&mut x, window, &place);
+}
+
+/// Keeps `rects` (relative to the child window, in its own pixels) clear of
+/// the editor: the Shape extension cuts them out of the mapped child (both
+/// its drawing and its input, so the egui menu shows and takes clicks), and
+/// the rest of the editor stays visible. Without the Shape extension the
+/// whole child is parked offscreen while any rectangle is covered.
+pub(crate) fn cover_embedded_window(window: Window, rects: &[[i32; 4]]) {
+    let Some(mut x) = x() else {
+        return;
+    };
+    let shape = x.shape;
+    let Some(place) = x.embedded_windows.get_mut(&window) else {
+        return;
+    };
+    let (w, h) = (place.w.max(1), place.h.max(1));
+    let mut cover = Vec::new();
+    for &[rx, ry, rw, rh] in rects {
+        if rw <= 0 || rh <= 0 {
+            continue;
+        }
+        let x0 = rx.clamp(0, w);
+        let y0 = ry.clamp(0, h);
+        let x1 = rx.saturating_add(rw).clamp(0, w);
+        let y1 = ry.saturating_add(rh).clamp(0, h);
+        if x1 > x0 && y1 > y0 {
+            cover.push([x0, y0, x1 - x0, y1 - y0]);
+        }
     }
+    cover.sort_unstable();
+    cover.dedup();
+    if place.cover == cover {
+        return;
+    }
+    place.cover = cover;
+    place.parked = !shape && !place.cover.is_empty();
+    let place = place.clone();
+    apply_embedded(&mut x, window, &place);
 }
 
 pub(crate) fn show_embedded_window(window: Window, on: bool) {
@@ -1163,6 +1381,37 @@ mod tests {
         *PREVIOUS_HANDLER.lock().unwrap_or_else(|e| e.into_inner()) = saved;
     }
 
+    /// The bounding shape's rectangles of `window`, when the X server has
+    /// the Shape extension.
+    fn embedded_shape_rects(window: Window) -> Option<Vec<(i32, i32, i32, i32)>> {
+        let shape = xshape()?;
+        let x = x()?;
+        let (mut count, mut ordering) = (0, 0);
+        // SAFETY: an open connection and a window made here; Xlib allocates
+        // the rectangles, freed below.
+        let ptr = unsafe {
+            (shape.get_rectangles)(x.display, window, SHAPE_BOUNDING, &mut count, &mut ordering)
+        };
+        if ptr.is_null() {
+            return Some(Vec::new());
+        }
+        // SAFETY: `count` rectangles filled by Xlib.
+        let rects = unsafe { std::slice::from_raw_parts(ptr, count.max(0) as usize) }
+            .iter()
+            .map(|r| {
+                (
+                    i32::from(r.x),
+                    i32::from(r.y),
+                    i32::from(r.width),
+                    i32::from(r.height),
+                )
+            })
+            .collect();
+        // SAFETY: Xlib's allocation.
+        unsafe { (x.lib.XFree)(ptr.cast()) };
+        Some(rects)
+    }
+
     /// With an X server (`xvfb-run` in the CI): an editor's child window is
     /// made inside a parent window, placed, resized, hidden, shown and
     /// closed; a top-level window is found by its title.
@@ -1204,17 +1453,92 @@ mod tests {
         };
         assert_eq!(map_state(child), Some(xlib::IsUnmapped));
         assert_eq!(
-            x().and_then(|x| x.embedded_windows.get(&child).copied()),
-            Some((5, 6, 100, 80))
+            x().and_then(|x| x.embedded_windows.get(&child).cloned()),
+            Some(EmbeddedPlace {
+                x: 5,
+                y: 6,
+                w: 100,
+                h: 80,
+                cover: Vec::new(),
+                parked: false,
+            })
         );
         place_embedded_window(child, 12, 14, 120, 90);
         resize_embedded_window(child, 130, 100);
         assert_eq!(
-            x().and_then(|x| x.embedded_windows.get(&child).copied()),
-            Some((12, 14, 130, 100))
+            x().and_then(|x| x.embedded_windows.get(&child).cloned()),
+            Some(EmbeddedPlace {
+                x: 12,
+                y: 14,
+                w: 130,
+                h: 100,
+                cover: Vec::new(),
+                parked: false,
+            })
         );
         show_embedded_window(child, true);
         assert_ne!(map_state(child), Some(xlib::IsUnmapped));
+        // A menu over the editor cuts its rectangle out of the child
+        // window's shape while the child stays mapped at its place. Without
+        // the Shape extension the whole child is parked offscreen instead.
+        let geometry = |w| {
+            x().map(|x| {
+                let mut root: Window = 0;
+                let (mut x0, mut y0) = (0, 0);
+                let (mut width, mut height) = (0, 0);
+                let (mut border, mut depth) = (0, 0);
+                // SAFETY: an open connection; Xlib fills the geometry.
+                let ok = unsafe {
+                    (x.lib.XGetGeometry)(
+                        x.display,
+                        w,
+                        &mut root,
+                        &mut x0,
+                        &mut y0,
+                        &mut width,
+                        &mut height,
+                        &mut border,
+                        &mut depth,
+                    )
+                } != 0;
+                ok.then_some((x0, y0, width as i32, height as i32))
+            })
+        };
+        assert_eq!(geometry(child).flatten(), Some((12, 14, 130, 100)));
+        cover_embedded_window(child, &[[10, 8, 30, 20]]);
+        assert_ne!(map_state(child), Some(xlib::IsUnmapped));
+        if x().is_some_and(|x| x.shape) {
+            assert_eq!(geometry(child).flatten(), Some((12, 14, 130, 100)));
+            let area = |rects: &[(i32, i32, i32, i32)]| -> i32 {
+                rects.iter().map(|&(_, _, w, h)| w.max(0) * h.max(0)).sum()
+            };
+            let rects = embedded_shape_rects(child).expect("shape rectangles");
+            assert!(area(&rects) < 130 * 100, "a hole is cut out: {rects:?}");
+            // Placed and resized while covered: the hole stays in the child's
+            // own coordinates, and the window keeps its new place.
+            place_embedded_window(child, 20, 22, 140, 110);
+            assert_eq!(geometry(child).flatten(), Some((20, 22, 140, 110)));
+            let rects = embedded_shape_rects(child).expect("shape rectangles");
+            assert!(area(&rects) < 140 * 110, "still covered: {rects:?}");
+            // The menu closes: the whole child is back.
+            cover_embedded_window(child, &[]);
+            let rects = embedded_shape_rects(child).expect("shape rectangles");
+            assert!(
+                rects.is_empty() || area(&rects) == 140 * 110,
+                "full shape restored: {rects:?}"
+            );
+        } else {
+            let (px, _, pw, ph) = geometry(child).flatten().expect("parked geometry");
+            assert!(
+                px < 0 && pw == 130 && ph == 100,
+                "parked at {px}, {pw}x{ph}"
+            );
+            // Placed while parked: the new place is kept for the restore.
+            place_embedded_window(child, 20, 22, 140, 110);
+            cover_embedded_window(child, &[]);
+            assert_ne!(map_state(child), Some(xlib::IsUnmapped));
+            assert_eq!(geometry(child).flatten(), Some((20, 22, 140, 110)));
+        }
         show_embedded_window(child, false);
         assert_eq!(map_state(child), Some(xlib::IsUnmapped));
         close_embedded_window(child);
