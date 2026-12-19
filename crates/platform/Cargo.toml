@@ -50,6 +50,9 @@ libc = "0.2"
 # libX11 and libXrandr, loaded at run time like the window library does
 # (nothing to link; nothing missing on a Wayland-only system).
 x11-dl = "2.21"
+# libGL, loaded at run time: releases a GLX context a plug-in's editor left
+# current on the interface's thread before wgpu draws through EGL.
+libloading = "0.8"
 # The same ALSA bindings the audio output uses (cpal): the MIDI ports.
 alsa = "0.11"
 
