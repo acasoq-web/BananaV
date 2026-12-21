@@ -466,6 +466,8 @@ fn generator(b: &[u8], at: usize) -> Option<DocGenerator> {
         duration: i64_at(b, at + 8),
         number: i64_at(b, at + 0x10),
         name: text_at(b, at + 0x1C, 0x208),
+        // Premultiplied, a generator's own, when the file says nothing.
+        alpha: 2,
         ..Default::default()
     };
     let s = at + 0x224;
@@ -487,8 +489,8 @@ fn generator(b: &[u8], at: usize) -> Option<DocGenerator> {
         g.effects.push(fx);
         e = end;
     }
-    // The stream's properties.
-    if u32_at(b, e) == 0x98 {
+    // The stream's properties (0x98 bytes; some files keep 0x90).
+    if matches!(u32_at(b, e), 0x90 | 0x98) {
         g.automatic = u32_at(b, e + 0x0C) != 0;
         g.field_order = u32_at(b, e + 0x18);
         g.alpha = u32_at(b, e + 0x1C);
@@ -1195,4 +1197,38 @@ pub fn read(file: &[u8]) -> Result<Document, VegError> {
         bins(l, None, &mut doc.bins, 0);
     }
     Ok(doc)
+}
+
+#[cfg(test)]
+mod generator_tests {
+    use super::generator;
+
+    /// A generator with no effects, its stream's properties `size` bytes
+    /// long (none when 0) and saying `alpha`.
+    fn bytes(size: u32, alpha: u32) -> Vec<u8> {
+        let (s, e) = (0x224, 0x224 + 0xB4);
+        let mut b = vec![0; e + size as usize];
+        let mut put = |at: usize, v: u32| b[at..at + 4].copy_from_slice(&v.to_le_bytes());
+        put(0, 0x224);
+        put(s, 0xB0);
+        if size > 0 {
+            put(e, size);
+            put(e + 0x1C, alpha);
+        }
+        b
+    }
+
+    /// Some files keep a generator's stream properties in 0x90 bytes, not
+    /// 0x98: its Alpha channel is read from both, and without them it is
+    /// Premultiplied, not None.
+    #[test]
+    fn a_generators_alpha_is_read() {
+        let alpha = |size, a| generator(&bytes(size, a), 0).unwrap().alpha;
+        for size in [0x90, 0x98] {
+            for a in 0..4 {
+                assert_eq!(alpha(size, a), a, "{size:#x} bytes");
+            }
+        }
+        assert_eq!(alpha(0, 0), 2);
+    }
 }
