@@ -510,9 +510,10 @@ impl MediaPropertiesDialog {
             choice(ui, "mp-par", LIST_W, &mut par, &ratios);
             self.pixel_aspect = Some(par);
         });
-        // How its pictures' alpha channel is read (files' media).
+        // How its pictures' alpha channel is read (files' media and
+        // plug-in generators').
         row(ui, tr("Alpha channel:"), |ui| {
-            if file {
+            if file || plugin_generated(m) {
                 let list: Vec<(AlphaChannel, String, bool)> = AlphaChannel::ALL
                     .iter()
                     .map(|&a| (a, alpha_name(a).to_string(), true))
@@ -621,6 +622,8 @@ fn shown_reading(m: &MediaInfo, about: Option<&bv_engine::FileDescription>) -> R
         },
     };
     let alpha = match stored.alpha {
+        // A plug-in generator's own pictures are premultiplied.
+        AlphaChannel::Undefined if plugin_generated(m) => AlphaChannel::Premultiplied,
         AlphaChannel::Undefined => match about.and_then(|d| d.alpha) {
             Some(true) if about.is_some_and(|d| d.format == "OpenEXR") => {
                 AlphaChannel::Premultiplied
@@ -637,6 +640,14 @@ fn shown_reading(m: &MediaInfo, about: Option<&bv_engine::FileDescription>) -> R
         range,
         rotation: stored.rotation,
     }
+}
+
+/// Media an OFX generator draws (its reader follows Alpha channel).
+fn plugin_generated(m: &MediaInfo) -> bool {
+    matches!(
+        m.source,
+        MediaSource::Generated(bv_timeline::Generator::Plugin(_))
+    )
 }
 
 /// An Alpha channel, as its list names it.
@@ -967,6 +978,31 @@ mod tests {
         app.undo();
         app.undo();
         assert_eq!(app.project().media(id).unwrap().video.unwrap(), before);
+    }
+
+    /// A plug-in generator's Alpha channel shows what is used, and a
+    /// change to it is kept.
+    #[test]
+    fn a_plugin_generators_alpha_can_be_set() {
+        let mut app = BananaApp::new(egui::Context::default());
+        let fx = bv_timeline::PluginFx {
+            id: "org.bananav.TitlesText".into(),
+            version: [1, 0],
+            name: "Titles & Text".into(),
+            params: Default::default(),
+        };
+        let info = MediaInfo::generated(
+            bv_timeline::Generator::Plugin(Box::new(fx)),
+            &app.project().settings,
+        );
+        let id = app.modify(|p| p.add_media(info));
+        let mut d = MediaPropertiesDialog::new(&app, id).expect("a dialog");
+        assert_eq!(d.reading.alpha, AlphaChannel::Premultiplied);
+        d.reading.alpha = AlphaChannel::None;
+        let m = app.project().media(id).unwrap().clone();
+        assert!(d.apply(&mut app, &m));
+        let v = app.project().media(id).unwrap().video.unwrap();
+        assert_eq!(v.reading.alpha, AlphaChannel::None);
     }
 
     /// Several media: a setting they do not share is "(differing values)"

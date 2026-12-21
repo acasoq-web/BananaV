@@ -306,7 +306,7 @@ fn media_key(info: &MediaInfo) -> String {
             format!("f:{path}#{}{reading}", info.layer.unwrap_or(0))
         }
         MediaSource::File { path } => format!("f:{path}{reading}"),
-        MediaSource::Generated(g) => format!("g:{g:?}"),
+        MediaSource::Generated(g) => format!("g:{g:?}{reading}"),
     }
 }
 
