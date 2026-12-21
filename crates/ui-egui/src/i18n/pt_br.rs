@@ -5237,6 +5237,7 @@ pub(super) const ENTRIES: &[(&str, &str)] = &[
     ("Gain is {} dB", "Ganho: {} dB"),
     ("Gain is −∞ dB", "Ganho: −∞ dB"),
     ("Gain R", "Ganho R"),
+    ("Gain:", "Ganho:"),
     ("Gamma", "Gama"),
     ("Gamma & Gain", "Gama e ganho"),
     ("Gamma B", "Gama B"),
@@ -9693,6 +9694,7 @@ pub(super) const ENTRIES: &[(&str, &str)] = &[
         "Rebuild Offline Nested Audio",
         "Reconstruir áudio aninhado offline",
     ),
+    ("Recalculate", "Recalcular"),
     (
         "Recently used project list:",
         "Lista de projetos usados recentemente:",
